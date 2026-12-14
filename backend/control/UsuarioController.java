@@ -11,6 +11,7 @@ import org.springframework.transaction.TransactionException;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.List;
 import java.util.Locale;
 
 import control.CampusMarketApplication.RespuestaApi;
@@ -21,8 +22,9 @@ import model.UsuarioModel.*;
  * =====================================================================
  * UsuarioController — Capa CONTROL del módulo Usuario.
  * ---------------------------------------------------------------------
- * HU-07 Registro de Cuenta · HU-02 Consultar Perfil
- * (+ inicio/cierre de sesión, requisito técnico para tener "sesión activa").
+ * Sprint 1: HU-07 Registro de Cuenta · HU-02 Consultar Perfil (+ login/logout).
+ * Sprint 2: Modificar y Eliminar Perfil propio (ambos roles) y moderación de
+ *           perfiles por el ADMINISTRADOR (listar, editar, eliminar).
  *
  * Este archivo contiene dos piezas con responsabilidades separadas (SRP):
  *   1. {@link UsuarioService} / {@link UsuarioServiceImpl}: reglas de negocio.
@@ -78,23 +80,68 @@ public class UsuarioController {
     @PostMapping("/logout")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void logout(HttpSession sesion) {
-        sesion.invalidate();
+        sesionActiva.invalidar(sesion);
     }
 
     /**
      * GET /api/usuarios/perfil — HU-02 (solo lectura de la sesión activa).
      * Cualquier falla de acceso a la BD se traduce al mensaje exacto de la HU
-     * con 503, para que la vista ofrezca "Intentar nuevamente".
+     * con 503. Si la cuenta fue eliminada, la sesión se invalida y se responde 401.
      */
     @GetMapping("/perfil")
     PerfilResponse perfil(HttpSession sesion) {
-        Long usuarioId = sesionActiva.usuarioId(sesion);
         try {
-            return usuarioService.consultarPerfil(usuarioId);
+            return usuarioService.consultarPerfil(sesionActiva.usuarioId(sesion));
         } catch (DataAccessException | TransactionException ex) {
             // TransactionException cubre el caso "BD caída" al abrir la transacción.
             throw new NegocioException(HttpStatus.SERVICE_UNAVAILABLE, ERROR_PERFIL);
         }
+    }
+
+    /** PUT /api/usuarios/perfil — Sprint 2: modifica nombre, teléfono y (opcional) contraseña propios. */
+    @PutMapping("/perfil")
+    RespuestaApi<PerfilResponse> actualizarPerfil(@Valid @RequestBody ActualizarPerfilRequest req, HttpSession sesion) {
+        PerfilResponse perfil = usuarioService.actualizarPerfil(sesionActiva.usuarioId(sesion), req);
+        sesionActiva.iniciar(sesion, perfil.id(), perfil.rol());
+        return new RespuestaApi<>("Tu perfil se actualizó con éxito.", perfil);
+    }
+
+    /**
+     * DELETE /api/usuarios/perfil — Sprint 2: elimina FÍSICAMENTE la cuenta propia
+     * (confirmando la contraseña) y cierra la sesión.
+     */
+    @DeleteMapping("/perfil")
+    RespuestaApi<Void> eliminarPerfil(@Valid @RequestBody EliminarPerfilRequest req, HttpSession sesion) {
+        usuarioService.eliminarPerfil(sesionActiva.usuarioId(sesion), req);
+        sesionActiva.invalidar(sesion);
+        return new RespuestaApi<>("Tu cuenta fue eliminada. Gracias por usar CampusMarket.", null);
+    }
+
+    // ------------------------- Moderación (solo ADMINISTRADOR) -------------------------
+
+    /** GET /api/usuarios — lista todos los usuarios (más recientes primero). */
+    @GetMapping
+    List<UsuarioAdminResponse> listar(HttpSession sesion) {
+        sesionActiva.exigirAdministrador(sesion);
+        return usuarioService.listar();
+    }
+
+    /** PUT /api/usuarios/{id} — edita nombre, teléfono y rol de un usuario. */
+    @PutMapping("/{id}")
+    RespuestaApi<UsuarioAdminResponse> actualizarUsuario(@PathVariable Long id,
+                                                        @Valid @RequestBody AdminActualizarUsuarioRequest req,
+                                                        HttpSession sesion) {
+        sesionActiva.exigirAdministrador(sesion);
+        UsuarioAdminResponse u = usuarioService.adminActualizar(id, req);
+        return new RespuestaApi<>("Usuario \"" + u.nombre() + "\" actualizado con éxito.", u);
+    }
+
+    /** DELETE /api/usuarios/{id} — elimina FÍSICAMENTE a otro usuario. */
+    @DeleteMapping("/{id}")
+    RespuestaApi<Void> eliminarUsuario(@PathVariable Long id, HttpSession sesion) {
+        sesionActiva.exigirAdministrador(sesion);
+        String nombre = usuarioService.adminEliminar(sesionActiva.usuarioId(sesion), id);
+        return new RespuestaApi<>("Usuario \"" + nombre + "\" eliminado del sistema.", null);
     }
 }
 
@@ -110,10 +157,23 @@ interface UsuarioService {
     PerfilResponse autenticar(LoginRequest req);
     /** Lee el perfil del usuario indicado (solo lectura). */
     PerfilResponse consultarPerfil(Long usuarioId);
+    /** Modifica el perfil propio. */
+    PerfilResponse actualizarPerfil(Long usuarioId, ActualizarPerfilRequest req);
+    /** Elimina la cuenta propia (borrado físico). */
+    void eliminarPerfil(Long usuarioId, EliminarPerfilRequest req);
+    /** Moderación: todos los usuarios. */
+    List<UsuarioAdminResponse> listar();
+    /** Moderación: edita nombre, teléfono y rol. */
+    UsuarioAdminResponse adminActualizar(Long id, AdminActualizarUsuarioRequest req);
+    /** Moderación: borrado físico de otro usuario. @return nombre del usuario eliminado */
+    String adminEliminar(Long adminId, Long id);
 }
 
 @Service
 class UsuarioServiceImpl implements UsuarioService {
+
+    private static final String ULTIMO_ADMIN =
+            "No se puede dejar el sistema sin administradores: este es el último ADMINISTRADOR.";
 
     private final UsuarioRepository usuarios;
     private final PasswordEncoder passwordEncoder;
@@ -152,12 +212,7 @@ class UsuarioServiceImpl implements UsuarioService {
         u.setNombre(req.nombre().trim());
         u.setCorreo(correo);
         u.setPasswordHash(passwordEncoder.encode(req.password()));
-        // El formato ya lo validó @Pattern; aquí se repite (defensa) y se normaliza a "0414-1234567".
-        String telefono = req.telefono() == null ? "" : req.telefono().trim();
-        if (!telefono.isEmpty() && !telefono.matches(UsuarioModel.REGEX_TELEFONO)) {
-            throw new NegocioException(HttpStatus.BAD_REQUEST, UsuarioModel.MENSAJE_TELEFONO);
-        }
-        u.setTelefono(UsuarioModel.normalizarTelefono(telefono));
+        u.setTelefono(validarTelefono(req.telefono()));
         u.setRol(Rol.ESTUDIANTE); // El registro público SIEMPRE crea estudiantes (seguridad)
         usuarios.save(u);
 
@@ -182,9 +237,121 @@ class UsuarioServiceImpl implements UsuarioService {
     @Override
     @Transactional(readOnly = true)
     public PerfilResponse consultarPerfil(Long usuarioId) {
+        return PerfilResponse.desde(propio(usuarioId));
+    }
+
+    /**
+     * Sprint 2 — Modificar Perfil. Correo y rol no cambian.
+     * Si llega contraseña nueva: exige la actual correcta (400 si no coincide;
+     * se usa 400 y no 401 para que el frontend no lo confunda con sesión vencida).
+     */
+    @Override
+    @Transactional
+    public PerfilResponse actualizarPerfil(Long usuarioId, ActualizarPerfilRequest req) {
+        Usuario u = propio(usuarioId);
+        u.setNombre(validarNombre(req.nombre()));
+        u.setTelefono(validarTelefono(req.telefono()));
+
+        String nueva = req.passwordNueva() == null ? "" : req.passwordNueva();
+        if (!nueva.isBlank()) {
+            verificarPasswordActual(u, req.passwordActual());
+            if (nueva.length() < 8 || nueva.length() > 64) {
+                throw new NegocioException(HttpStatus.BAD_REQUEST, "La contraseña nueva debe tener entre 8 y 64 caracteres.");
+            }
+            u.setPasswordHash(passwordEncoder.encode(nueva));
+        }
+        return PerfilResponse.desde(usuarios.save(u));
+    }
+
+    /** Sprint 2 — Eliminar Perfil propio: confirma contraseña y protege al último administrador. */
+    @Override
+    @Transactional
+    public void eliminarPerfil(Long usuarioId, EliminarPerfilRequest req) {
+        Usuario u = propio(usuarioId);
+        verificarPasswordActual(u, req.passwordActual());
+        protegerUltimoAdmin(u);
+        usuarios.eliminarPorId(u.getId());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<UsuarioAdminResponse> listar() {
+        return usuarios.findAllByOrderByFechaRegistroDesc().stream().map(UsuarioAdminResponse::desde).toList();
+    }
+
+    /** Moderación: 404 si no existe; 409 si se le quitaría el rol al último administrador. */
+    @Override
+    @Transactional
+    public UsuarioAdminResponse adminActualizar(Long id, AdminActualizarUsuarioRequest req) {
+        Usuario u = existente(id);
+        if (u.esAdministrador() && req.rol() != Rol.ADMINISTRADOR) {
+            protegerUltimoAdmin(u);
+        }
+        u.setNombre(validarNombre(req.nombre()));
+        u.setTelefono(validarTelefono(req.telefono()));
+        u.setRol(req.rol());
+        return UsuarioAdminResponse.desde(usuarios.save(u));
+    }
+
+    /** Moderación: no se puede borrar a sí mismo por esta vía ni al último administrador. */
+    @Override
+    @Transactional
+    public String adminEliminar(Long adminId, Long id) {
+        if (id.equals(adminId)) {
+            throw new NegocioException(HttpStatus.CONFLICT,
+                    "No puedes eliminar tu propia cuenta desde la moderación. Usa \"Mi perfil\".");
+        }
+        Usuario u = existente(id);
+        protegerUltimoAdmin(u);
+        String nombre = u.getNombre();
+        usuarios.eliminarPorId(id);
+        return nombre;
+    }
+
+    // ------------------------- Auxiliares -------------------------
+
+    /** Usuario de la sesión; si ya no existe, 401 (la sesión dejó de ser válida). */
+    private Usuario propio(Long usuarioId) {
         return usuarios.findById(usuarioId)
-                .map(PerfilResponse::desde)
-                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND, UsuarioController.ERROR_PERFIL));
+                .orElseThrow(() -> new NegocioException(HttpStatus.UNAUTHORIZED, SesionActiva.SESION_INVALIDA));
+    }
+
+    private Usuario existente(Long id) {
+        return usuarios.findById(id)
+                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND, "El usuario solicitado no existe."));
+    }
+
+    private void protegerUltimoAdmin(Usuario u) {
+        if (u.esAdministrador() && usuarios.countByRol(Rol.ADMINISTRADOR) <= 1) {
+            throw new NegocioException(HttpStatus.CONFLICT, ULTIMO_ADMIN);
+        }
+    }
+
+    private void verificarPasswordActual(Usuario u, String passwordActual) {
+        if (passwordActual == null || passwordActual.isBlank()
+                || !passwordEncoder.matches(passwordActual, u.getPasswordHash())) {
+            throw new NegocioException(HttpStatus.BAD_REQUEST, "La contraseña actual no es correcta.");
+        }
+    }
+
+    private static String validarNombre(String nombre) {
+        String n = nombre == null ? "" : nombre.trim();
+        if (n.length() < 2 || n.length() > 100) {
+            throw new NegocioException(HttpStatus.BAD_REQUEST, "El nombre debe tener entre 2 y 100 caracteres.");
+        }
+        return n;
+    }
+
+    /**
+     * El formato ya lo validó @Pattern; aquí se repite (defensa) y se normaliza a "0414-1234567".
+     * @return teléfono normalizado o null si venía vacío
+     */
+    private static String validarTelefono(String telefono) {
+        String t = telefono == null ? "" : telefono.trim();
+        if (!t.isEmpty() && !t.matches(UsuarioModel.REGEX_TELEFONO)) {
+            throw new NegocioException(HttpStatus.BAD_REQUEST, UsuarioModel.MENSAJE_TELEFONO);
+        }
+        return UsuarioModel.normalizarTelefono(t);
     }
 
     private static String normalizarCorreo(String correo) {

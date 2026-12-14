@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import model.UsuarioModel.Rol;
+import model.UsuarioModel.Usuario;
+import model.UsuarioModel.UsuarioRepository;
 
 /**
  * =====================================================================
@@ -180,12 +182,26 @@ class ManejadorGlobalErrores {
  * Encapsula el acceso a la sesión HTTP (cookie JSESSIONID).
  * Los controladores preguntan "¿quién es el usuario?" sin conocer las
  * claves internas de la sesión (encapsulamiento + SRP).
+ *
+ * Sprint 2: la identidad se CONFIRMA contra la BD en cada petición.
+ *   • Si la cuenta fue eliminada, la sesión se invalida y se responde 401.
+ *   • El rol se lee de la BD (no del valor guardado al iniciar sesión), así
+ *     un cambio de rol hecho por el administrador aplica de inmediato.
  */
 @Component
 class SesionActiva {
 
     static final String ATR_USUARIO_ID = "usuarioId";
     static final String ATR_ROL = "rol";
+
+    /** Mensaje cuando la cookie apunta a una cuenta que ya no existe. */
+    static final String SESION_INVALIDA = "Tu sesión ya no es válida. Inicia sesión nuevamente.";
+
+    private final UsuarioRepository usuarios;
+
+    SesionActiva(UsuarioRepository usuarios) {
+        this.usuarios = usuarios;
+    }
 
     /** Guarda la identidad del usuario tras un login exitoso. */
     void iniciar(HttpSession sesion, Long usuarioId, String rol) {
@@ -194,24 +210,37 @@ class SesionActiva {
     }
 
     /**
-     * @return id del usuario autenticado.
-     * @throws NegocioException 401 si no hay sesión iniciada.
+     * Usuario autenticado, leído de la BD.
+     * @throws NegocioException 401 sin sesión, o si la cuenta ya no existe (la sesión se invalida).
      */
-    Long usuarioId(HttpSession sesion) {
+    Usuario usuarioActual(HttpSession sesion) {
         Object id = sesion.getAttribute(ATR_USUARIO_ID);
         if (id == null) {
             throw new NegocioException(HttpStatus.UNAUTHORIZED, "Debe iniciar sesión para continuar.");
         }
-        return (Long) id;
+        Usuario u = usuarios.findById((Long) id).orElse(null);
+        if (u == null) {
+            invalidar(sesion);
+            throw new NegocioException(HttpStatus.UNAUTHORIZED, SESION_INVALIDA);
+        }
+        sesion.setAttribute(ATR_ROL, u.getRol().name()); // Mantiene la sesión sincronizada con la BD
+        return u;
     }
 
     /**
-     * Verifica que el usuario autenticado sea ADMINISTRADOR (HU-03).
+     * @return id del usuario autenticado.
+     * @throws NegocioException 401 si no hay sesión válida.
+     */
+    Long usuarioId(HttpSession sesion) {
+        return usuarioActual(sesion).getId();
+    }
+
+    /**
+     * Verifica que el usuario autenticado sea ADMINISTRADOR.
      * @throws NegocioException 401 sin sesión, 403 si no es administrador.
      */
     void exigirAdministrador(HttpSession sesion) {
-        usuarioId(sesion);
-        if (!Rol.ADMINISTRADOR.name().equals(sesion.getAttribute(ATR_ROL))) {
+        if (!usuarioActual(sesion).esAdministrador()) {
             throw new NegocioException(HttpStatus.FORBIDDEN, "Solo un administrador puede realizar esta acción.");
         }
     }
@@ -224,23 +253,41 @@ class SesionActiva {
      * @throws NegocioException 401 sin sesión, 403 si es administrador.
      */
     Long exigirEstudiante(HttpSession sesion) {
-        Long id = usuarioId(sesion);
-        if (!Rol.ESTUDIANTE.name().equals(sesion.getAttribute(ATR_ROL))) {
+        Usuario u = usuarioActual(sesion);
+        if (u.getRol() != Rol.ESTUDIANTE) {
             throw new NegocioException(HttpStatus.FORBIDDEN, "Esta acción es solo para estudiantes.");
         }
-        return id;
+        return u.getId();
     }
 
     /**
      * Para endpoints que funcionan con o sin sesión (p. ej. el carrito de invitado).
-     * @return id del usuario si hay sesión; Optional vacío si es un visitante
+     * Si la cookie apunta a una cuenta eliminada, la sesión se invalida y se trata como visitante.
+     * @return id del usuario si hay sesión válida; Optional vacío si es un visitante
      */
     Optional<Long> usuarioIdOpcional(HttpSession sesion) {
-        return Optional.ofNullable((Long) sesion.getAttribute(ATR_USUARIO_ID));
+        return usuarioOpcional(sesion).map(Usuario::getId);
     }
 
-    /** @return true si la sesión pertenece a un administrador. */
+    /** @return true si la sesión pertenece a un administrador (según la BD). */
     boolean esAdministrador(HttpSession sesion) {
-        return Rol.ADMINISTRADOR.name().equals(sesion.getAttribute(ATR_ROL));
+        return usuarioOpcional(sesion).map(Usuario::esAdministrador).orElse(false);
+    }
+
+    private Optional<Usuario> usuarioOpcional(HttpSession sesion) {
+        Object id = sesion.getAttribute(ATR_USUARIO_ID);
+        if (id == null) return Optional.empty();
+        Optional<Usuario> u = usuarios.findById((Long) id);
+        if (u.isEmpty()) invalidar(sesion);
+        return u;
+    }
+
+    /** Invalida la sesión sin fallar si ya estaba invalidada. */
+    void invalidar(HttpSession sesion) {
+        try {
+            sesion.invalidate();
+        } catch (IllegalStateException ya) {
+            // La sesión ya estaba invalidada: nada que hacer.
+        }
     }
 }

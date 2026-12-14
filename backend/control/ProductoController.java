@@ -8,8 +8,10 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 import control.CampusMarketApplication.RespuestaApi;
+import model.ProductoModel;
 import model.ProductoModel.*;
 
 /**
@@ -78,6 +80,31 @@ public class ProductoController {
         ProductoResponse creado = productoService.registrar(req);
         return new RespuestaApi<>("¡Producto \"" + creado.nombre() + "\" registrado con éxito!", creado);
     }
+
+    /**
+     * PUT /api/productos/{id} — Sprint 2, Modificar Producto (solo ADMINISTRADOR).
+     * 404 si no existe · 409 si el código ya pertenece a otro producto.
+     */
+    @PutMapping("/{id}")
+    RespuestaApi<ProductoResponse> actualizar(@PathVariable Long id, @Valid @RequestBody ProductoRequest req,
+                                              HttpSession sesion) {
+        sesionActiva.exigirAdministrador(sesion);
+        ProductoResponse p = productoService.actualizar(id, req);
+        return new RespuestaApi<>("Producto \"" + p.nombre() + "\" actualizado con éxito.", p);
+    }
+
+    /**
+     * DELETE /api/productos/{id} — Sprint 2, Eliminar Producto (solo ADMINISTRADOR).
+     * Borrado FÍSICO: se quita de carritos y reseñas; el historial de compras
+     * conserva su copia (código y nombre) con producto_id = NULL.
+     */
+    @DeleteMapping("/{id}")
+    RespuestaApi<Void> eliminar(@PathVariable Long id, HttpSession sesion) {
+        sesionActiva.exigirAdministrador(sesion);
+        String nombre = productoService.eliminar(id);
+        return new RespuestaApi<>("Producto \"" + nombre + "\" eliminado del catálogo. "
+                + "Las compras anteriores conservan su registro histórico.", null);
+    }
 }
 
 // =====================================================================
@@ -91,6 +118,10 @@ interface ProductoService {
     /** Valida un producto nuevo sin guardarlo. Lanza NegocioException si no es válido. */
     void validarNuevo(ProductoRequest req);
     ProductoResponse registrar(ProductoRequest req);
+    /** Modifica todos los campos de un producto existente. */
+    ProductoResponse actualizar(Long id, ProductoRequest req);
+    /** Borrado físico. @return nombre del producto eliminado */
+    String eliminar(Long id);
     /** Uso interno de otros servicios (carrito, reseñas): entidad o 404. */
     Producto obtenerEntidad(Long id);
 }
@@ -129,16 +160,29 @@ class ProductoServiceImpl implements ProductoService {
     @Override
     @Transactional(readOnly = true)
     public void validarNuevo(ProductoRequest req) {
+        validarReglas(req);
+        if (productos.existsByCodigoIgnoreCase(req.codigo().trim())) {
+            // Rama "[el producto existe]" del diagrama → criterio 1: alerta de "producto duplicado".
+            throw new NegocioException(HttpStatus.CONFLICT,
+                    "Producto duplicado: el código " + req.codigo().trim().toUpperCase() + " ya existe en el catálogo.");
+        }
+    }
+
+    /**
+     * Reglas comunes a crear y modificar. Las de formato ya las garantizó @Valid;
+     * se repiten precio/stock como defensa y se valida la categoría contra el catálogo
+     * (400 con el error por campo, en lugar de un 409 de la BD).
+     */
+    private static void validarReglas(ProductoRequest req) {
         if (req.precio() == null || req.precio().signum() <= 0) {
             throw new NegocioException(HttpStatus.BAD_REQUEST, "El precio debe ser mayor a 0 Bs.");
         }
         if (req.stock() == null || req.stock() < 0) {
             throw new NegocioException(HttpStatus.BAD_REQUEST, "El stock no puede ser menor a 0.");
         }
-        if (productos.existsByCodigoIgnoreCase(req.codigo().trim())) {
-            // Rama "[el producto existe]" del diagrama → criterio 1: alerta de "producto duplicado".
-            throw new NegocioException(HttpStatus.CONFLICT,
-                    "Producto duplicado: el código " + req.codigo().trim().toUpperCase() + " ya existe en el catálogo.");
+        if (req.categoria() == null || !ProductoModel.CATEGORIAS.contains(req.categoria().trim())) {
+            String msg = "Categoría inválida. Use una de: " + String.join(", ", ProductoModel.CATEGORIAS) + ".";
+            throw new NegocioException(HttpStatus.BAD_REQUEST, msg, Map.of("errores", Map.of("categoria", msg)));
         }
     }
 
@@ -152,6 +196,46 @@ class ProductoServiceImpl implements ProductoService {
     public ProductoResponse registrar(ProductoRequest req) {
         validarNuevo(req);
         Producto p = new Producto();
+        aplicar(p, req);
+        return ProductoResponse.desde(productos.save(p));
+    }
+
+    /** Sprint 2: modifica un producto. 404 si no existe; 409 si el código es de otro producto. */
+    @Override
+    @Transactional
+    public ProductoResponse actualizar(Long id, ProductoRequest req) {
+        Producto p = obtenerEntidad(id);
+        validarReglas(req);
+        String codigo = req.codigo().trim();
+        if (productos.existsByCodigoIgnoreCaseAndIdNot(codigo, id)) {
+            throw new NegocioException(HttpStatus.CONFLICT,
+                    "Producto duplicado: el código " + codigo.toUpperCase() + " ya pertenece a otro producto.");
+        }
+        aplicar(p, req);
+        return ProductoResponse.desde(productos.save(p));
+    }
+
+    /**
+     * Sprint 2: borrado FÍSICO en una sola transacción.
+     *  1) Desvincula los renglones de compra (producto_id = NULL; conservan su copia).
+     *  2) Quita el producto de los carritos y elimina sus reseñas.
+     *  3) DELETE del producto.
+     * Los pasos 1-2 también los cubre la BD (SET NULL / CASCADE); hacerlos aquí
+     * evita que Hibernate tenga entidades obsoletas en su caché.
+     */
+    @Override
+    @Transactional
+    public String eliminar(Long id) {
+        String nombre = obtenerEntidad(id).getNombre(); // 404 si no existe
+        productos.desvincularDeCompras(id);
+        productos.eliminarDeCarritos(id);
+        productos.eliminarResenas(id);
+        productos.eliminarPorId(id);
+        return nombre;
+    }
+
+    /** Copia los datos del formulario a la entidad (normalizando textos). */
+    private static void aplicar(Producto p, ProductoRequest req) {
         p.setCodigo(req.codigo().trim().toUpperCase());
         p.setNombre(req.nombre().trim());
         p.setDescripcion(vacioANull(req.descripcion()));
@@ -159,7 +243,6 @@ class ProductoServiceImpl implements ProductoService {
         p.setPrecio(req.precio());
         p.setStock(req.stock());
         p.setImagenUrl(req.imagenUrl().trim());
-        return ProductoResponse.desde(productos.save(p));
     }
 
     @Override

@@ -107,12 +107,17 @@ public final class EstadisticasModel {
         @Query("SELECT COUNT(u) FROM Usuario u WHERE u.rol = model.UsuarioModel.Rol.ESTUDIANTE")
         long contarEstudiantes();
 
-        /** Ranking: [productoId, nombre, unidades vendidas, ingresos]. Excluye órdenes canceladas. */
+        /**
+         * Ranking: [productoId (null si fue eliminado), nombre, unidades vendidas, ingresos].
+         * Usa LEFT JOIN + snapshot histórico para no perder ventas de productos eliminados.
+         * Excluye órdenes canceladas.
+         */
         @Query("""
-               SELECT d.producto.id, d.producto.nombre, SUM(d.cantidad), SUM(d.subtotal)
+               SELECT p.id, COALESCE(p.nombre, d.productoNombre), SUM(d.cantidad), SUM(d.subtotal)
                FROM CompraDetalle d
+               LEFT JOIN d.producto p
                WHERE d.compra.estado <> model.CompraModel.EstadoCompra.CANCELADA
-               GROUP BY d.producto.id, d.producto.nombre
+               GROUP BY p.id, COALESCE(p.codigo, d.productoCodigo), COALESCE(p.nombre, d.productoNombre)
                ORDER BY SUM(d.cantidad) DESC
                """)
         List<Object[]> masVendidos(Pageable limite);

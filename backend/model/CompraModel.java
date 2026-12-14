@@ -1,6 +1,10 @@
 package model;
 
 import jakarta.persistence.*;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -17,29 +21,40 @@ import model.UsuarioModel.Usuario;
 
 /**
  * =====================================================================
- * CompraModel — Capa MODEL del módulo Compras (Órdenes).
+ * CompraModel — Capa MODEL del módulo Compras (Órdenes, Pagos y Biblioteca).
  * ---------------------------------------------------------------------
- * HU-05 Generar Compra · HU-09 Consultar Compras.
+ * Sprint 1: HU-05 Generar Compra · HU-09 Consultar Compras.
+ * Sprint 2:
+ *   • Snapshot histórico (código + nombre) en compra_detalle y producto_id
+ *     nullable (ON DELETE SET NULL): borrar un producto jamás rompe facturas.
+ *   • Consultar compras y facturas tanto para ESTUDIANTE como ADMINISTRADOR.
+ *   • Procesar pago simulado completo (método, banco, documento, referencia).
+ *   • Biblioteca Virtual: recursos PDF desbloqueados en compras PAGADAS.
  *
- * Responsabilidad única (SRP): representar una orden de compra y su detalle.
- * El detalle guarda una COPIA del precio unitario: el historial no cambia
- * aunque el administrador modifique luego el catálogo.
- *
- * SOLID: DIP vía {@link CompraRepository}; OCP — el estado es un enum, se
- * pueden añadir estados (p. ej. ENVIADA) sin tocar la lógica existente.
+ * SOLID: DIP vía {@link CompraRepository}; OCP — estados y métodos de pago
+ * modelados con enums tipados.
  * =====================================================================
  */
 public final class CompraModel {
 
     private CompraModel() { }
 
-    /** Ciclo de vida de una orden. Sprint 1 solo crea órdenes PENDIENTE_PAGO. */
+    /** Ciclo de vida de una orden. */
     public enum EstadoCompra {
         PENDIENTE_PAGO("Pendiente de Pago"), PAGADA("Pagada"), CANCELADA("Cancelada");
 
         private final String etiqueta;
         EstadoCompra(String etiqueta) { this.etiqueta = etiqueta; }
         /** Texto legible para la interfaz. */
+        public String etiqueta() { return etiqueta; }
+    }
+
+    /** Métodos admitidos para el registro de pago simulado (Sprint 2). */
+    public enum MetodoPago {
+        PAGO_MOVIL("Pago Móvil"), TRANSFERENCIA("Transferencia Bancaria");
+
+        private final String etiqueta;
+        MetodoPago(String etiqueta) { this.etiqueta = etiqueta; }
         public String etiqueta() { return etiqueta; }
     }
 
@@ -72,6 +87,22 @@ public final class CompraModel {
         @Column(nullable = false, precision = 12, scale = 2)
         private BigDecimal total = BigDecimal.ZERO;
 
+        @Enumerated(EnumType.STRING)
+        @Column(name = "metodo_pago", length = 30)
+        private MetodoPago metodoPago;
+
+        @Column(name = "banco_origen", length = 80)
+        private String bancoOrigen;
+
+        @Column(name = "documento_pago", length = 30)
+        private String documentoPago;
+
+        @Column(name = "referencia_pago", length = 30)
+        private String referenciaPago;
+
+        @Column(name = "fecha_pago")
+        private LocalDateTime fechaPago;
+
         @OneToMany(mappedBy = "compra", cascade = CascadeType.ALL, orphanRemoval = true)
         @OrderBy("id ASC")
         private List<CompraDetalle> detalles = new ArrayList<>();
@@ -81,8 +112,8 @@ public final class CompraModel {
         public Compra(Usuario usuario) { this.usuario = usuario; }
 
         /**
-         * Añade un renglón copiando el precio vigente y recalcula el total.
-         * El total se mantiene consistente dentro del propio objeto.
+         * Añade un renglón copiando código, nombre y precio vigentes del producto
+         * y recalcula el total de la orden.
          */
         public void agregarDetalle(Producto producto, int cantidad) {
             CompraDetalle d = new CompraDetalle(this, producto, cantidad, producto.getPrecio());
@@ -99,17 +130,21 @@ public final class CompraModel {
         }
 
         /**
-         * Pago SIMULADO: cambia la orden de "Pendiente de Pago" a "Pagada".
-         * No procesa dinero ni pide datos (el pago real llega en la 2.ª iteración);
-         * sirve para que las ventas cuenten en el panel del administrador.
-         * La entidad protege su ciclo de vida: solo se paga una orden pendiente.
-         * @throws IllegalStateException si la orden no está pendiente de pago
+         * Sprint 2 — Registra el pago simulado con sus comprobantes y pasa la
+         * orden de "Pendiente de Pago" a "Pagada".
+         * @throws IllegalStateException si la orden ya no está pendiente de pago
          */
-        public void registrarPagoSimulado() {
+        public void registrarPagoSimulado(MetodoPago metodoPago, String bancoOrigen,
+                                          String documentoPago, String referenciaPago) {
             if (estado != EstadoCompra.PENDIENTE_PAGO) {
                 throw new IllegalStateException("La orden " + numeroOrden + " no está pendiente de pago.");
             }
             this.estado = EstadoCompra.PAGADA;
+            this.metodoPago = metodoPago;
+            this.bancoOrigen = bancoOrigen.trim();
+            this.documentoPago = documentoPago.trim();
+            this.referenciaPago = referenciaPago.trim();
+            this.fechaPago = LocalDateTime.now();
         }
 
         public Long getId() { return id; }
@@ -118,6 +153,11 @@ public final class CompraModel {
         public LocalDateTime getFecha() { return fecha; }
         public EstadoCompra getEstado() { return estado; }
         public BigDecimal getTotal() { return total; }
+        public MetodoPago getMetodoPago() { return metodoPago; }
+        public String getBancoOrigen() { return bancoOrigen; }
+        public String getDocumentoPago() { return documentoPago; }
+        public String getReferenciaPago() { return referenciaPago; }
+        public LocalDateTime getFechaPago() { return fechaPago; }
         public List<CompraDetalle> getDetalles() { return detalles; }
     }
 
@@ -133,9 +173,16 @@ public final class CompraModel {
         @JoinColumn(name = "compra_id", nullable = false)
         private Compra compra;
 
-        @ManyToOne(fetch = FetchType.LAZY, optional = false)
-        @JoinColumn(name = "producto_id", nullable = false)
+        /** Nullable (ON DELETE SET NULL): si el producto se borra, el detalle sobrevive. */
+        @ManyToOne(fetch = FetchType.LAZY, optional = true)
+        @JoinColumn(name = "producto_id")
         private Producto producto;
+
+        @Column(name = "producto_codigo", nullable = false, length = 30)
+        private String productoCodigo = "";
+
+        @Column(name = "producto_nombre", nullable = false, length = 120)
+        private String productoNombre = "";
 
         @Column(nullable = false)
         private Integer cantidad;
@@ -151,26 +198,62 @@ public final class CompraModel {
         CompraDetalle(Compra compra, Producto producto, int cantidad, BigDecimal precioUnitario) {
             this.compra = compra;
             this.producto = producto;
+            this.productoCodigo = producto.getCodigo();
+            this.productoNombre = producto.getNombre();
             this.cantidad = cantidad;
             this.precioUnitario = precioUnitario;
             this.subtotal = precioUnitario.multiply(BigDecimal.valueOf(cantidad));
         }
 
+        public Long getId() { return id; }
         public Producto getProducto() { return producto; }
+        public String getProductoCodigo() { return productoCodigo; }
+        public String getProductoNombre() { return productoNombre; }
         public Integer getCantidad() { return cantidad; }
         public BigDecimal getPrecioUnitario() { return precioUnitario; }
         public BigDecimal getSubtotal() { return subtotal; }
+
+        /** Código efectivo del renglón, seguro incluso si el producto fue eliminado. */
+        public String codigoEfectivo() {
+            if (productoCodigo != null && !productoCodigo.isBlank()) return productoCodigo;
+            return producto != null ? producto.getCodigo() : "SIN-CODIGO";
+        }
+
+        /** Nombre efectivo del renglón, seguro incluso si el producto fue eliminado. */
+        public String nombreEfectivo() {
+            if (productoNombre != null && !productoNombre.isBlank()) return productoNombre;
+            return producto != null ? producto.getNombre() : "Producto eliminado";
+        }
     }
 
     // -----------------------------------------------------------------
     // DTOs
     // -----------------------------------------------------------------
 
-    /** Renglón del resumen/historial (precios en Bs.). */
-    public record DetalleResponse(Long productoId, String nombre, int cantidad,
+    /** Datos enviados por el estudiante al registrar el pago simulado (Sprint 2). */
+    public record ProcesarPagoRequest(
+            @NotNull(message = "Seleccione un método de pago")
+            MetodoPago metodoPago,
+
+            @NotBlank(message = "El banco de origen es obligatorio")
+            @Size(max = 80, message = "El banco de origen admite máximo 80 caracteres")
+            String bancoOrigen,
+
+            @NotBlank(message = "El documento o teléfono del pagador es obligatorio")
+            @Size(min = 6, max = 30, message = "El documento o teléfono debe tener entre 6 y 30 caracteres")
+            String documentoPago,
+
+            @NotBlank(message = "El número de referencia es obligatorio")
+            @Pattern(regexp = "^[0-9]{6,12}$", message = "La referencia debe contener entre 6 y 12 dígitos numéricos")
+            String referenciaPago
+    ) { }
+
+    /** Renglón del resumen, historial o factura (precios en Bs.; tolera producto eliminado). */
+    public record DetalleResponse(Long productoId, String codigo, String nombre, int cantidad,
                                   BigDecimal precioUnitario, BigDecimal subtotal) {
         public static DetalleResponse desde(CompraDetalle d) {
-            return new DetalleResponse(d.getProducto().getId(), d.getProducto().getNombre(),
+            Long prodId = d.getProducto() != null ? d.getProducto().getId() : null;
+            return new DetalleResponse(prodId, d.codigoEfectivo(), d.nombreEfectivo(),
                     d.getCantidad(), d.getPrecioUnitario(), d.getSubtotal());
         }
     }
@@ -182,47 +265,66 @@ public final class CompraModel {
     public record ResumenCompraResponse(boolean carritoVacio, String mensaje,
                                         List<DetalleResponse> detalles, BigDecimal total, String moneda) { }
 
-    /** Orden registrada o consultada en el historial (HU-05 / HU-09). */
-    public record CompraResponse(Long id, String numeroOrden, LocalDateTime fecha, String estado,
-                                 String estadoEtiqueta, BigDecimal total, String moneda,
-                                 List<DetalleResponse> detalles) {
+    /** Orden registrada o consultada en el historial (estudiante y administrador). */
+    public record CompraResponse(
+            Long id, String numeroOrden, LocalDateTime fecha, String estado,
+            String estadoEtiqueta, String cliente, String correoCliente,
+            BigDecimal total, String moneda,
+            String metodoPago, String metodoPagoEtiqueta,
+            String bancoOrigen, String documentoPago, String referenciaPago, LocalDateTime fechaPago,
+            List<DetalleResponse> detalles) {
         public static CompraResponse desde(Compra c) {
-            return new CompraResponse(c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
-                    c.getEstado().etiqueta(), c.getTotal(), "Bs.",
+            MetodoPago mp = c.getMetodoPago();
+            return new CompraResponse(
+                    c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
+                    c.getEstado().etiqueta(), c.getUsuario().getNombre(), c.getUsuario().getCorreo(),
+                    c.getTotal(), "Bs.",
+                    mp != null ? mp.name() : null, mp != null ? mp.etiqueta() : null,
+                    c.getBancoOrigen(), c.getDocumentoPago(), c.getReferenciaPago(), c.getFechaPago(),
                     c.getDetalles().stream().map(DetalleResponse::desde).toList());
         }
     }
 
     /**
-     * Factura de una orden: datos del comprador + detalle de productos + total en Bs.
-     * Se muestra al generar la orden y desde "Mis compras". Mientras la orden esté
-     * "Pendiente de Pago", la factura indica que el pago aún no se ha registrado.
+     * Factura de una orden: datos del comprador + comprobante de pago + detalle + total en Bs.
+     * Visible para el dueño de la orden y para el administrador.
      */
-    public record FacturaResponse(Long id, String numeroOrden, LocalDateTime fecha, String estado,
-                                  String estadoEtiqueta, String cliente, String correo, String telefono,
-                                  List<DetalleResponse> detalles, int unidades, BigDecimal total, String moneda) {
+    public record FacturaResponse(
+            Long id, String numeroOrden, LocalDateTime fecha, String estado,
+            String estadoEtiqueta, String cliente, String correo, String telefono,
+            String metodoPago, String metodoPagoEtiqueta,
+            String bancoOrigen, String documentoPago, String referenciaPago, LocalDateTime fechaPago,
+            List<DetalleResponse> detalles, int unidades, BigDecimal total, String moneda) {
         public static FacturaResponse desde(Compra c) {
             List<DetalleResponse> detalles = c.getDetalles().stream().map(DetalleResponse::desde).toList();
-            return new FacturaResponse(c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
+            MetodoPago mp = c.getMetodoPago();
+            return new FacturaResponse(
+                    c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
                     c.getEstado().etiqueta(), c.getUsuario().getNombre(), c.getUsuario().getCorreo(),
-                    c.getUsuario().getTelefono(), detalles, detalles.stream().mapToInt(DetalleResponse::cantidad).sum(),
+                    c.getUsuario().getTelefono(),
+                    mp != null ? mp.name() : null, mp != null ? mp.etiqueta() : null,
+                    c.getBancoOrigen(), c.getDocumentoPago(), c.getReferenciaPago(), c.getFechaPago(),
+                    detalles, detalles.stream().mapToInt(DetalleResponse::cantidad).sum(),
                     c.getTotal(), "Bs.");
         }
     }
+
+    /** Material digital desbloqueado en la Biblioteca Virtual tras pagar una compra (Sprint 2). */
+    public record RecursoBibliotecaResponse(
+            Long compraId, Long detalleId, String numeroOrden, LocalDateTime fechaPago,
+            Long productoId, String codigoProducto, String nombreProducto, String nombreArchivo) { }
 
     // -----------------------------------------------------------------
     // EVENTOS DE DOMINIO
     // -----------------------------------------------------------------
 
-    /**
-     * Se publica al registrar una orden. EmailNotificationController lo escucha
-     * DESPUÉS del commit; CompraController jamás llama al correo directamente.
-     */
+    /** Se publica al registrar una orden. EmailNotificationController lo escucha tras el commit. */
     public record CompraRegistradaEvent(String correo, String nombre, String numeroOrden,
                                         BigDecimal total, List<DetalleResponse> detalles) { }
 
-    /** Se publica al registrar el pago simulado de una orden (mismo mecanismo desacoplado). */
-    public record CompraPagadaEvent(String correo, String nombre, String numeroOrden, BigDecimal total) { }
+    /** Se publica al registrar el pago simulado completo de una orden. */
+    public record CompraPagadaEvent(String correo, String nombre, String numeroOrden, BigDecimal total,
+                                    String metodoPagoEtiqueta, String bancoOrigen, String referenciaPago) { }
 
     // -----------------------------------------------------------------
     // REPOSITORIO
@@ -233,6 +335,7 @@ public final class CompraModel {
         /** Historial de la cuenta activa, de la más reciente a la más antigua (JOIN FETCH evita N+1). */
         @Query("""
                SELECT DISTINCT c FROM Compra c
+               JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE c.usuario.id = :usuarioId
@@ -240,9 +343,20 @@ public final class CompraModel {
                """)
         List<Compra> historialDeUsuario(@Param("usuarioId") Long usuarioId);
 
+        /** Listado global para el ADMINISTRADOR, con filtro opcional por estado. */
+        @Query("""
+               SELECT DISTINCT c FROM Compra c
+               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.detalles d
+               LEFT JOIN FETCH d.producto
+               WHERE (:estado IS NULL OR c.estado = :estado)
+               ORDER BY c.fecha DESC
+               """)
+        List<Compra> listarTodas(@Param("estado") EstadoCompra estado);
+
         /**
          * Una orden con su detalle y su comprador, SOLO si pertenece al estudiante
-         * indicado. Así nadie puede ver ni pagar la factura de otra persona.
+         * indicado. Así un estudiante no puede ver ni pagar la factura de otra persona.
          */
         @Query("""
                SELECT c FROM Compra c
@@ -253,15 +367,37 @@ public final class CompraModel {
                """)
         Optional<Compra> buscarDeUsuario(@Param("id") Long id, @Param("usuarioId") Long usuarioId);
 
+        /** Consulta de cualquier factura por id (para uso del ADMINISTRADOR). */
+        @Query("""
+               SELECT c FROM Compra c
+               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.detalles d
+               LEFT JOIN FETCH d.producto
+               WHERE c.id = :id
+               """)
+        Optional<Compra> buscarConDetalle(@Param("id") Long id);
+
+        /** Compras PAGADAS del estudiante para poblar su Biblioteca Virtual. */
+        @Query("""
+               SELECT DISTINCT c FROM Compra c
+               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.detalles d
+               LEFT JOIN FETCH d.producto
+               WHERE c.usuario.id = :usuarioId
+                 AND c.estado = model.CompraModel.EstadoCompra.PAGADA
+               ORDER BY c.fechaPago DESC, c.fecha DESC
+               """)
+        List<Compra> pagadasDeUsuario(@Param("usuarioId") Long usuarioId);
+
         /**
-         * ¿El estudiante compró este producto en alguna orden no cancelada?
+         * Sprint 2 — ¿El estudiante compró Y PAGÓ este producto?
          * Requisito para insertar una reseña (HU-10).
          */
         @Query("""
                SELECT COUNT(d) > 0 FROM CompraDetalle d
                WHERE d.compra.usuario.id = :usuarioId
                  AND d.producto.id = :productoId
-                 AND d.compra.estado <> model.CompraModel.EstadoCompra.CANCELADA
+                 AND d.compra.estado = model.CompraModel.EstadoCompra.PAGADA
                """)
         boolean usuarioComproProducto(@Param("usuarioId") Long usuarioId, @Param("productoId") Long productoId);
     }

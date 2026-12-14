@@ -103,6 +103,29 @@ public final class CarritoModel {
             fechaActualizacion = LocalDateTime.now();
         }
 
+        /**
+         * Sprint 2 — Modifica la cantidad de un ítem existente en el carrito.
+         * @return true si el producto estaba en el carrito y fue actualizado
+         */
+        public boolean actualizarCantidad(Long productoId, int nuevaCantidad) {
+            Optional<CarritoItem> item = buscarItem(productoId);
+            if (item.isEmpty()) return false;
+            item.get().setCantidad(nuevaCantidad);
+            fechaActualizacion = LocalDateTime.now();
+            return true;
+        }
+
+        /**
+         * Sprint 2 — Quita un producto específico del carrito.
+         * Gracias a orphanRemoval=true, al guardar el carrito JPA ejecuta DELETE físico en carrito_item.
+         * @return true si el producto estaba en el carrito y fue eliminado
+         */
+        public boolean eliminarItem(Long productoId) {
+            boolean eliminado = items.removeIf(i -> i.getProducto().getId().equals(productoId));
+            if (eliminado) fechaActualizacion = LocalDateTime.now();
+            return eliminado;
+        }
+
         /** Total acumulado en Bs. = Σ (precio × cantidad). */
         public BigDecimal total() {
             return items.stream().map(CarritoItem::subtotal).reduce(BigDecimal.ZERO, BigDecimal::add);
@@ -159,6 +182,14 @@ public final class CarritoModel {
     /** Petición "Agregar al carrito": producto seleccionado + cantidad deseada. */
     public record AgregarItemRequest(
             @NotNull(message = "El producto es obligatorio") Long productoId,
+            @NotNull(message = "La cantidad es obligatoria")
+            @Min(value = 1, message = "La cantidad mínima es 1")
+            @Max(value = MAX_UNIDADES_POR_ITEM, message = "La cantidad máxima por producto es 99")
+            Integer cantidad
+    ) { }
+
+    /** Sprint 2 — Petición "Modificar cantidad de un ítem del carrito". */
+    public record ActualizarItemRequest(
             @NotNull(message = "La cantidad es obligatoria")
             @Min(value = 1, message = "La cantidad mínima es 1")
             @Max(value = MAX_UNIDADES_POR_ITEM, message = "La cantidad máxima por producto es 99")
@@ -234,6 +265,7 @@ public final class CarritoModel {
          */
         @Query("""
                SELECT DISTINCT c FROM Carrito c
+               JOIN FETCH c.usuario
                LEFT JOIN FETCH c.items i
                LEFT JOIN FETCH i.producto
                WHERE c.usuario.id = :usuarioId
