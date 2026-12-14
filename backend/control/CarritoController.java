@@ -93,6 +93,22 @@ public class CarritoController {
         return new RespuestaApi<>(MENSAJE_AGREGADO, carrito);
     }
 
+    /** PUT /api/carrito/items/{productoId} — Sprint 2: modifica la cantidad de un producto en el carrito. */
+    @PutMapping("/items/{productoId}")
+    RespuestaApi<CarritoResponse> actualizarItem(@PathVariable Long productoId,
+                                                 @Valid @RequestBody ActualizarItemRequest req,
+                                                 HttpSession sesion) {
+        CarritoResponse carrito = carritoService.actualizarItem(sesionActiva.exigirEstudiante(sesion), productoId, req);
+        return new RespuestaApi<>("Cantidad actualizada en tu carrito.", carrito);
+    }
+
+    /** DELETE /api/carrito/items/{productoId} — Sprint 2: elimina un producto específico del carrito. */
+    @DeleteMapping("/items/{productoId}")
+    RespuestaApi<CarritoResponse> eliminarItem(@PathVariable Long productoId, HttpSession sesion) {
+        CarritoResponse carrito = carritoService.eliminarItem(sesionActiva.exigirEstudiante(sesion), productoId);
+        return new RespuestaApi<>("Producto eliminado de tu carrito.", carrito);
+    }
+
     /**
      * POST /api/carrito/cotizacion — HU-08 para VISITANTES.
      * Recibe los ítems guardados en el navegador y devuelve el carrito con
@@ -142,6 +158,8 @@ interface CarritoService {
     DisponibilidadResponse verificarDisponibilidad(Long usuarioId, Long productoId, int cantidad);
     DisponibilidadResponse verificarDisponibilidadInvitado(Long productoId, int cantidad, int enCarrito);
     CarritoResponse agregar(Long usuarioId, AgregarItemRequest req);
+    CarritoResponse actualizarItem(Long usuarioId, Long productoId, ActualizarItemRequest req);
+    CarritoResponse eliminarItem(Long usuarioId, Long productoId);
     CarritoResponse cotizar(ListaItemsRequest req);
     RespuestaApi<CarritoResponse> fusionar(Long usuarioId, ListaItemsRequest req);
     CarritoResponse vaciar(Long usuarioId);
@@ -216,6 +234,46 @@ class CarritoServiceImpl implements CarritoService {
 
         carrito.agregar(p, req.cantidad());
         return CarritoResponse.desde(carritos.save(carrito));
+    }
+
+    /**
+     * Sprint 2 — Modifica la cantidad de un ítem del carrito del estudiante.
+     *  • 404 si el producto no está en el carrito.
+     *  • 409 (con stockActual) si la nueva cantidad supera el inventario actual.
+     */
+    @Override
+    @Transactional
+    public CarritoResponse actualizarItem(Long usuarioId, Long productoId, ActualizarItemRequest req) {
+        validarCantidad(req.cantidad());
+        Carrito carrito = carritos.buscarPorUsuario(usuarioId)
+                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND, "El producto no se encuentra en tu carrito."));
+        CarritoItem item = carrito.buscarItem(productoId)
+                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND, "El producto no se encuentra en tu carrito."));
+
+        Producto p = item.getProducto();
+        if (!p.tieneStock(req.cantidad())) {
+            throw new NegocioException(HttpStatus.CONFLICT,
+                    "Cantidad no disponible. Stock actual: " + p.getStock(),
+                    Map.of("stockActual", p.getStock()));
+        }
+
+        carrito.actualizarCantidad(productoId, req.cantidad());
+        return CarritoResponse.desde(carritos.save(carrito));
+    }
+
+    /**
+     * Sprint 2 — Elimina físicamente un ítem del carrito del estudiante.
+     *  • 404 si el producto no estaba en el carrito.
+     */
+    @Override
+    @Transactional
+    public CarritoResponse eliminarItem(Long usuarioId, Long productoId) {
+        Carrito carrito = carritos.buscarPorUsuario(usuarioId)
+                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND, "El producto no se encuentra en tu carrito."));
+        if (!carrito.eliminarItem(productoId)) {
+            throw new NegocioException(HttpStatus.NOT_FOUND, "El producto no se encuentra en tu carrito.");
+        }
+        return CarritoResponse.desde(carritos.saveAndFlush(carrito));
     }
 
     /**

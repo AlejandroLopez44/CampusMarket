@@ -79,15 +79,20 @@ public class EmailNotificationController {
     }
 
     /**
-     * Confirmación del pago SIMULADO. Agregar este aviso no requirió modificar
-     * CompraController: bastó con escuchar un evento nuevo (principio abierto/cerrado).
+     * Confirmación del pago SIMULADO (Sprint 2: incluye método, banco y referencia).
+     * Agregar estos datos solo extiende la reacción al evento CompraPagadaEvent (OCP).
      */
     @Async
     @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
     public void alPagarCompra(CompraPagadaEvent e) {
         notificador.enviar(e.correo(), "Pago registrado - Orden " + e.numeroOrden(),
-                "Hola " + e.nombre() + ",\n\nRegistramos el pago (simulado) de tu orden N° " + e.numeroOrden()
-                + " por Bs. " + e.total() + ". La orden quedó como \"Pagada\".\n\nEquipo CampusMarket");
+                "Hola " + e.nombre() + ",\n\nRegistramos el pago de tu orden N° " + e.numeroOrden()
+                + " por Bs. " + e.total() + ".\n"
+                + " - Método: " + e.metodoPagoEtiqueta() + "\n"
+                + " - Banco de origen: " + e.bancoOrigen() + "\n"
+                + " - Referencia: " + e.referenciaPago() + "\n\n"
+                + "La orden quedó como \"Pagada\" y tus guías digitales ya están disponibles "
+                + "en tu Biblioteca Virtual.\n\nEquipo CampusMarket");
     }
 }
 

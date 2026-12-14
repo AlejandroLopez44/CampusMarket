@@ -14,21 +14,18 @@ import model.CompraModel.CompraRepository;
 import model.ProductoModel.Producto;
 import model.ResenaModel;
 import model.ResenaModel.*;
+import model.UsuarioModel.Usuario;
 import model.UsuarioModel.UsuarioRepository;
 
 /**
  * =====================================================================
  * ResenaController — Capa CONTROL del módulo Reseñas.
  * ---------------------------------------------------------------------
- * HU-01 Consultar Reseña · HU-10 Insertar Reseña.
- *
- * Flujo HU-01 (diagrama "Consultar reseña"): el sistema busca las reseñas
- * del producto → [existen] lista (autor, fecha, texto) · [no existen]
- * estado vacío "No hay reseñas disponibles para este producto".
- *
- * Flujo HU-10: valida que el producto exista, que el estudiante lo haya
- * comprado, que no tenga ya una reseña para él y el límite de caracteres;
- * solo entonces persiste.
+ * Sprint 1: HU-01 Consultar Reseña · HU-10 Insertar Reseña.
+ * Sprint 2:
+ *   • Exige que la compra del producto esté en estado PAGADA para reseñar.
+ *   • PUT /{resenaId}: modificar reseña propia (solo ESTUDIANTE autor).
+ *   • DELETE /{resenaId}: eliminar reseña (ESTUDIANTE autor o ADMINISTRADOR).
  *
  * SOLID: SRP, DIP (repositorios como interfaces).
  * =====================================================================
@@ -45,19 +42,46 @@ public class ResenaController {
         this.sesionActiva = sesionActiva;
     }
 
-    /** GET /api/productos/{id}/resenas — HU-01 (público). */
+    /** GET /api/productos/{productoId}/resenas — HU-01 (público). */
     @GetMapping
     ListaResenasResponse consultar(@PathVariable Long productoId) {
         return resenaService.consultar(productoId);
     }
 
-    /** POST /api/productos/{id}/resenas — HU-10 (solo estudiantes; el admin solo lee). */
+    /** POST /api/productos/{productoId}/resenas — HU-10 (solo estudiantes con compra PAGADA). */
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     RespuestaApi<ResenaResponse> insertar(@PathVariable Long productoId,
                                           @Valid @RequestBody ResenaRequest req, HttpSession sesion) {
         ResenaResponse r = resenaService.insertar(sesionActiva.exigirEstudiante(sesion), productoId, req);
         return new RespuestaApi<>("¡Reseña publicada con éxito!", r);
+    }
+
+    /** PUT /api/productos/{productoId}/resenas/{resenaId} — Sprint 2 (solo ESTUDIANTE autor). */
+    @PutMapping("/{resenaId}")
+    RespuestaApi<ResenaResponse> actualizar(@PathVariable Long productoId,
+                                            @PathVariable Long resenaId,
+                                            @Valid @RequestBody ResenaRequest req,
+                                            HttpSession sesion) {
+        ResenaResponse r = resenaService.actualizar(sesionActiva.exigirEstudiante(sesion), productoId, resenaId, req);
+        return new RespuestaApi<>("Tu reseña fue actualizada con éxito.", r);
+    }
+
+    /**
+     * DELETE /api/productos/{productoId}/resenas/{resenaId} — Sprint 2.
+     *  • ESTUDIANTE: solo puede eliminar su propia reseña (403 si es de otro).
+     *  • ADMINISTRADOR: puede eliminar cualquier reseña (moderación).
+     */
+    @DeleteMapping("/{resenaId}")
+    RespuestaApi<Void> eliminar(@PathVariable Long productoId,
+                                @PathVariable Long resenaId,
+                                HttpSession sesion) {
+        Usuario actual = sesionActiva.usuarioActual(sesion);
+        resenaService.eliminar(actual.getId(), actual.esAdministrador(), productoId, resenaId);
+        String msg = actual.esAdministrador()
+                ? "Reseña eliminada por moderación."
+                : "Tu reseña fue eliminada con éxito.";
+        return new RespuestaApi<>(msg, null);
     }
 }
 
@@ -69,6 +93,8 @@ public class ResenaController {
 interface ResenaService {
     ListaResenasResponse consultar(Long productoId);
     ResenaResponse insertar(Long usuarioId, Long productoId, ResenaRequest req);
+    ResenaResponse actualizar(Long usuarioId, Long productoId, Long resenaId, ResenaRequest req);
+    void eliminar(Long usuarioId, boolean esAdmin, Long productoId, Long resenaId);
 }
 
 @Service
@@ -102,33 +128,70 @@ class ResenaServiceImpl implements ResenaService {
     }
 
     /**
-     * HU-10. Orden de validaciones (de la más barata a la más costosa):
+     * HU-10 + Sprint 2. Orden de validaciones:
      *  1) Texto no vacío y ≤ 500 caracteres (tras recortar espacios).
      *  2) El producto existe (404).
-     *  3) El estudiante compró el producto (403).
+     *  3) El estudiante compró Y PAGÓ el producto (403).
      *  4) No existe ya una reseña suya para ese producto (409).
      */
     @Override
     @Transactional
     public ResenaResponse insertar(Long usuarioId, Long productoId, ResenaRequest req) {
-        String texto = req.texto().trim();
-        if (texto.isEmpty() || texto.length() > ResenaModel.MAX_CARACTERES) {
-            throw new NegocioException(HttpStatus.BAD_REQUEST,
-                    "El comentario debe tener entre 1 y " + ResenaModel.MAX_CARACTERES + " caracteres.");
-        }
+        String texto = validarTexto(req.texto());
         Producto producto = productoService.obtenerEntidad(productoId);
 
         if (!compras.usuarioComproProducto(usuarioId, productoId)) {
             throw new NegocioException(HttpStatus.FORBIDDEN,
-                    "Solo puedes reseñar productos que hayas comprado.");
+                    "Solo puedes reseñar productos que hayas comprado y pagado.");
         }
         if (resenas.existsByProductoIdAndUsuarioId(productoId, usuarioId)) {
             throw new NegocioException(HttpStatus.CONFLICT, "Ya registraste una reseña para este producto.");
         }
 
-        Resena r = new Resena(producto, usuarios.getReferenceById(usuarioId), texto, req.calificacion());
+        Usuario autor = usuarios.findById(usuarioId)
+                .orElseThrow(() -> new NegocioException(HttpStatus.UNAUTHORIZED, SesionActiva.SESION_INVALIDA));
+        Resena r = new Resena(producto, autor, texto, req.calificacion());
         resenas.save(r);
-        // getReferenceById es un proxy: se inicializa aquí para poder leer el nombre del autor.
         return ResenaResponse.desde(r);
+    }
+
+    /** Sprint 2 — Modifica una reseña existente del estudiante autor. */
+    @Override
+    @Transactional
+    public ResenaResponse actualizar(Long usuarioId, Long productoId, Long resenaId, ResenaRequest req) {
+        String texto = validarTexto(req.texto());
+        Resena r = obtenerDeProducto(productoId, resenaId);
+        if (!r.getUsuario().getId().equals(usuarioId)) {
+            throw new NegocioException(HttpStatus.FORBIDDEN, "Solo puedes modificar tu propia reseña.");
+        }
+        r.actualizar(texto, req.calificacion());
+        return ResenaResponse.desde(resenas.save(r));
+    }
+
+    /** Sprint 2 — Elimina físicamente una reseña (autor o administrador). */
+    @Override
+    @Transactional
+    public void eliminar(Long usuarioId, boolean esAdmin, Long productoId, Long resenaId) {
+        Resena r = obtenerDeProducto(productoId, resenaId);
+        if (!esAdmin && !r.getUsuario().getId().equals(usuarioId)) {
+            throw new NegocioException(HttpStatus.FORBIDDEN, "Solo puedes eliminar tu propia reseña.");
+        }
+        resenas.eliminarPorId(r.getId());
+    }
+
+    private Resena obtenerDeProducto(Long productoId, Long resenaId) {
+        productoService.obtenerEntidad(productoId); // 404 claro si el producto no existe
+        return resenas.buscarPorIdYProducto(resenaId, productoId)
+                .orElseThrow(() -> new NegocioException(HttpStatus.NOT_FOUND,
+                        "La reseña solicitada no existe para este producto."));
+    }
+
+    private static String validarTexto(String textoCrudo) {
+        String texto = textoCrudo == null ? "" : textoCrudo.trim();
+        if (texto.isEmpty() || texto.length() > ResenaModel.MAX_CARACTERES) {
+            throw new NegocioException(HttpStatus.BAD_REQUEST,
+                    "El comentario debe tener entre 1 y " + ResenaModel.MAX_CARACTERES + " caracteres.");
+        }
+        return texto;
     }
 }

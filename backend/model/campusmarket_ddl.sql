@@ -1,5 +1,5 @@
 -- =====================================================================
--- CampusMarket (UCAB) - Script DDL PostgreSQL - Sprint 1
+-- CampusMarket (UCAB) - Script DDL PostgreSQL - Sprint 2
 -- ---------------------------------------------------------------------
 -- Capa: MODEL (persistencia). Ejecutar en DBeaver sobre una base vacía:
 --     CREATE DATABASE campusmarket;   -- (una sola vez, conectado a "postgres")
@@ -12,6 +12,11 @@
 --   * Todos los montos son NUMERIC(12,2) y se expresan SOLO en Bolívares (Bs.).
 --   * Spring Boot está configurado con ddl-auto=none: este script es la
 --     única fuente de verdad del esquema.
+--   * Sprint 2: los borrados son FÍSICOS. Las claves foráneas definen qué
+--     ocurre al borrar:
+--       - Producto  → se borra de carritos y reseñas (CASCADE); el historial
+--                     de compras conserva una copia (SET NULL + snapshot).
+--       - Usuario   → se borran su carrito, sus reseñas y sus compras (CASCADE).
 -- =====================================================================
 
 -- Extensión para búsquedas rápidas por texto (RNF: búsqueda < 2 s).
@@ -28,7 +33,7 @@ DROP TABLE IF EXISTS producto        CASCADE;
 DROP TABLE IF EXISTS usuario         CASCADE;
 
 -- ---------------------------------------------------------------------
--- USUARIO  (HU-07 Registro de Cuenta, HU-02 Consultar Perfil)
+-- USUARIO  (HU-07 Registro, HU-02 Consultar / Modificar / Eliminar Perfil)
 -- ---------------------------------------------------------------------
 CREATE TABLE usuario (
     id              BIGSERIAL     PRIMARY KEY,                 -- PK sustituta autoincremental
@@ -49,7 +54,7 @@ CREATE TABLE usuario (
 COMMENT ON TABLE usuario IS 'Cuentas de la comunidad UCAB (estudiantes y administradores).';
 
 -- ---------------------------------------------------------------------
--- PRODUCTO  (HU-03 Agregar Producto, HU-06 Consultar Producto)
+-- PRODUCTO  (HU-03 Agregar, HU-06 Consultar, Modificar y Eliminar Producto)
 -- ---------------------------------------------------------------------
 CREATE TABLE producto (
     id              BIGSERIAL     PRIMARY KEY,
@@ -64,8 +69,7 @@ CREATE TABLE producto (
 
     CONSTRAINT uq_producto_codigo UNIQUE (codigo),             -- Código único, no duplicado
     CONSTRAINT ck_producto_precio CHECK (precio > 0),          -- precio > 0
-    -- stock >= 0 en BD porque las compras lo descuentan hasta 0;
-    -- la regla "stock > 0 al crear" la aplica el backend (HU-03).
+    -- stock >= 0: un producto puede publicarse o quedar "Agotado" (stock 0).
     CONSTRAINT ck_producto_stock  CHECK (stock >= 0)
 );
 COMMENT ON TABLE producto IS 'Catálogo de insumos estudiantiles. Precios en Bolívares.';
@@ -74,7 +78,7 @@ CREATE INDEX ix_producto_categoria   ON producto (categoria);
 CREATE INDEX ix_producto_nombre_trgm ON producto USING GIN (nombre gin_trgm_ops);
 
 -- ---------------------------------------------------------------------
--- CARRITO  (HU-04 Agregar a Carrito, HU-08 Consultar Carrito)
+-- CARRITO  (HU-04 Agregar, HU-08 Consultar, Modificar y Eliminar ítems)
 -- Un carrito persistente por estudiante (relación 1:1 con usuario).
 -- ---------------------------------------------------------------------
 CREATE TABLE carrito (
@@ -97,31 +101,45 @@ CREATE TABLE carrito_item (
     -- Un producto aparece una sola vez por carrito: si se agrega de nuevo, se suma la cantidad.
     CONSTRAINT uq_carrito_item UNIQUE (carrito_id, producto_id),
     CONSTRAINT fk_item_carrito  FOREIGN KEY (carrito_id)  REFERENCES carrito (id)  ON DELETE CASCADE,
-    CONSTRAINT fk_item_producto FOREIGN KEY (producto_id) REFERENCES producto (id) ON DELETE RESTRICT
+    -- Sprint 2: borrar un producto lo quita de todos los carritos.
+    CONSTRAINT fk_item_producto FOREIGN KEY (producto_id) REFERENCES producto (id) ON DELETE CASCADE
 );
 
 -- ---------------------------------------------------------------------
--- COMPRA / ORDEN  (HU-05 Generar Compra, HU-09 Consultar Compras)
+-- COMPRA / ORDEN  (HU-05 Generar Compra, HU-09 Consultar Compras, Pago simulado)
 -- ---------------------------------------------------------------------
 CREATE TABLE compra (
-    id            BIGSERIAL     PRIMARY KEY,
-    numero_orden  VARCHAR(30),                                 -- Se asigna tras el INSERT (CM-AAAAMMDD-id)
-    usuario_id    BIGINT        NOT NULL,
-    fecha         TIMESTAMP     NOT NULL DEFAULT NOW(),
-    estado        VARCHAR(20)   NOT NULL DEFAULT 'PENDIENTE_PAGO',
-    total         NUMERIC(12,2) NOT NULL,                      -- Total en Bs.
+    id               BIGSERIAL     PRIMARY KEY,
+    numero_orden     VARCHAR(30),                              -- Se asigna tras el INSERT (CM-AAAAMMDD-id)
+    usuario_id       BIGINT        NOT NULL,
+    fecha            TIMESTAMP     NOT NULL DEFAULT NOW(),
+    estado           VARCHAR(20)   NOT NULL DEFAULT 'PENDIENTE_PAGO',
+    total            NUMERIC(12,2) NOT NULL,                   -- Total en Bs.
+    -- Datos del pago simulado (Sprint 2). Nulos mientras la orden esté pendiente.
+    metodo_pago      VARCHAR(30),
+    banco_origen     VARCHAR(80),
+    documento_pago   VARCHAR(30),                              -- Cédula o teléfono del pagador
+    referencia_pago  VARCHAR(30),
+    fecha_pago       TIMESTAMP,
 
     CONSTRAINT uq_compra_numero  UNIQUE (numero_orden),
     CONSTRAINT ck_compra_estado  CHECK (estado IN ('PENDIENTE_PAGO', 'PAGADA', 'CANCELADA')),
     CONSTRAINT ck_compra_total   CHECK (total > 0),
-    CONSTRAINT fk_compra_usuario FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE RESTRICT
+    CONSTRAINT ck_compra_metodo_pago CHECK (metodo_pago IS NULL OR metodo_pago IN ('PAGO_MOVIL', 'TRANSFERENCIA')),
+    -- Sprint 2: eliminar una cuenta elimina también su historial de órdenes.
+    CONSTRAINT fk_compra_usuario FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE
 );
 CREATE INDEX ix_compra_usuario ON compra (usuario_id, fecha DESC);   -- Historial ordenado por fecha
+CREATE INDEX ix_compra_estado  ON compra (estado, fecha DESC);       -- Listado del administrador por estado
 
 CREATE TABLE compra_detalle (
     id               BIGSERIAL     PRIMARY KEY,
     compra_id        BIGINT        NOT NULL,
-    producto_id      BIGINT        NOT NULL,
+    -- Nullable: si el producto se elimina del catálogo, el renglón queda sin
+    -- referencia pero conserva su copia histórica (código y nombre).
+    producto_id      BIGINT,
+    producto_codigo  VARCHAR(30)   NOT NULL DEFAULT '',
+    producto_nombre  VARCHAR(120)  NOT NULL DEFAULT '',
     cantidad         INTEGER       NOT NULL,
     -- "Foto" del precio al momento de comprar: si luego cambia el catálogo,
     -- el historial conserva lo que realmente se cobró.
@@ -131,11 +149,13 @@ CREATE TABLE compra_detalle (
     CONSTRAINT ck_detalle_cantidad CHECK (cantidad > 0),
     CONSTRAINT ck_detalle_precio   CHECK (precio_unitario > 0),
     CONSTRAINT fk_detalle_compra   FOREIGN KEY (compra_id)   REFERENCES compra (id)   ON DELETE CASCADE,
-    CONSTRAINT fk_detalle_producto FOREIGN KEY (producto_id) REFERENCES producto (id) ON DELETE RESTRICT
+    CONSTRAINT fk_detalle_producto FOREIGN KEY (producto_id) REFERENCES producto (id) ON DELETE SET NULL
 );
+CREATE INDEX ix_detalle_compra   ON compra_detalle (compra_id);
+CREATE INDEX ix_detalle_producto ON compra_detalle (producto_id);
 
 -- ---------------------------------------------------------------------
--- RESEÑA  (HU-01 Consultar Reseña, HU-10 Insertar Reseña)
+-- RESEÑA  (HU-01 Consultar, HU-10 Insertar, Modificar y Eliminar Reseña)
 -- ---------------------------------------------------------------------
 CREATE TABLE resena (
     id           BIGSERIAL    PRIMARY KEY,

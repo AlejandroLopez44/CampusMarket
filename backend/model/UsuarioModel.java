@@ -3,8 +3,12 @@ package model;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.*;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 /**
@@ -133,6 +137,7 @@ public final class UsuarioModel {
             String nombre,
 
             @NotBlank(message = "El correo es obligatorio")
+            @Size(max = 120, message = "El correo admite máximo 120 caracteres")
             @Email(message = "El correo no tiene un formato válido")
             String correo,
 
@@ -161,6 +166,56 @@ public final class UsuarioModel {
         }
     }
 
+    /**
+     * Sprint 2 — Modificar Perfil propio (ambos roles). El correo y el rol NO se editan aquí.
+     * Si {@code passwordNueva} viene con texto, el servicio exige {@code passwordActual}
+     * correcta y una longitud de 8 a 64 caracteres.
+     */
+    public record ActualizarPerfilRequest(
+            @NotBlank(message = "El nombre es obligatorio")
+            @Size(min = 2, max = 100, message = "El nombre debe tener entre 2 y 100 caracteres")
+            String nombre,
+
+            @Size(max = 12, message = "El teléfono admite máximo 12 caracteres")
+            @Pattern(regexp = "^$|" + REGEX_TELEFONO, message = MENSAJE_TELEFONO)
+            String telefono,
+
+            @Size(max = 64, message = "La contraseña actual admite máximo 64 caracteres")
+            String passwordActual,
+
+            @Size(max = 64, message = "La contraseña nueva debe tener entre 8 y 64 caracteres")
+            String passwordNueva
+    ) { }
+
+    /** Sprint 2 — Eliminar Perfil propio: se confirma con la contraseña actual. */
+    public record EliminarPerfilRequest(
+            @NotBlank(message = "Debe ingresar su contraseña actual para eliminar la cuenta")
+            String passwordActual
+    ) { }
+
+    /** Sprint 2 — Moderación de perfiles por el administrador. */
+    public record AdminActualizarUsuarioRequest(
+            @NotBlank(message = "El nombre es obligatorio")
+            @Size(min = 2, max = 100, message = "El nombre debe tener entre 2 y 100 caracteres")
+            String nombre,
+
+            @Size(max = 12, message = "El teléfono admite máximo 12 caracteres")
+            @Pattern(regexp = "^$|" + REGEX_TELEFONO, message = MENSAJE_TELEFONO)
+            String telefono,
+
+            @NotNull(message = "El rol es obligatorio")
+            Rol rol
+    ) { }
+
+    /** Usuario tal como lo ve el administrador en el listado de moderación. */
+    public record UsuarioAdminResponse(Long id, String nombre, String correo, String rol, String telefono,
+                                       LocalDateTime fechaRegistro) {
+        public static UsuarioAdminResponse desde(Usuario u) {
+            return new UsuarioAdminResponse(u.getId(), u.getNombre(), u.getCorreo(), u.getRol().name(),
+                    u.getTelefono(), u.getFechaRegistro());
+        }
+    }
+
     // -----------------------------------------------------------------
     // EVENTO DE DOMINIO
     // -----------------------------------------------------------------
@@ -183,5 +238,19 @@ public final class UsuarioModel {
     public interface UsuarioRepository extends JpaRepository<Usuario, Long> {
         Optional<Usuario> findByCorreo(String correo);
         boolean existsByCorreo(String correo);
+
+        /** Cuántos usuarios tienen un rol (protege al último administrador). */
+        long countByRol(Rol rol);
+
+        /** Listado de moderación: los registros más recientes primero. */
+        List<Usuario> findAllByOrderByFechaRegistroDesc();
+
+        /**
+         * DELETE físico. La BD borra en cascada su carrito, reseñas y compras
+         * (ON DELETE CASCADE). clearAutomatically evita entidades obsoletas en caché.
+         */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("DELETE FROM Usuario u WHERE u.id = :id")
+        int eliminarPorId(@Param("id") Long id);
     }
 }

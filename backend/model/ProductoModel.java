@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import jakarta.validation.constraints.*;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -29,6 +30,13 @@ import java.util.List;
 public final class ProductoModel {
 
     private ProductoModel() { }
+
+    /**
+     * Categorías válidas del catálogo estudiantil (restricción del Brief).
+     * Debe coincidir con las categorías que ofrece el frontend.
+     */
+    public static final List<String> CATEGORIAS =
+            List.of("Papelería", "Tecnología", "Accesorios", "Libros", "Arte y Diseño", "Laboratorio");
 
     // -----------------------------------------------------------------
     // ENTIDAD JPA → tabla "producto"
@@ -129,6 +137,7 @@ public final class ProductoModel {
             String descripcion,
 
             @NotBlank(message = "La categoría es obligatoria")
+            @Size(max = 50, message = "La categoría admite máximo 50 caracteres")
             String categoria,
 
             @NotNull(message = "El precio es obligatorio")
@@ -141,6 +150,7 @@ public final class ProductoModel {
             Integer stock,
 
             @NotBlank(message = "La imagen del producto es obligatoria")
+            @Size(max = 500, message = "La URL de la imagen admite máximo 500 caracteres")
             @Pattern(regexp = "^https?://.+", message = "La imagen debe ser una URL http(s) válida")
             String imagenUrl
     ) { }
@@ -162,6 +172,33 @@ public final class ProductoModel {
     public interface ProductoRepository extends JpaRepository<Producto, Long> {
 
         boolean existsByCodigoIgnoreCase(String codigo);
+
+        /** Unicidad del código al MODIFICAR: ¿otro producto (distinto de id) ya usa ese código? */
+        boolean existsByCodigoIgnoreCaseAndIdNot(String codigo, Long id);
+
+        // ---------------- Borrado físico (Sprint 2) ----------------
+        // Se ejecutan en este orden dentro de UNA transacción. flush/clear
+        // automáticos evitan que Hibernate conserve entidades obsoletas en caché.
+
+        /** Desacopla el historial: los renglones de compra conservan su copia (código y nombre). */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("UPDATE CompraDetalle d SET d.producto = null WHERE d.producto.id = :id")
+        int desvincularDeCompras(@Param("id") Long id);
+
+        /** Quita el producto de todos los carritos. */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("DELETE FROM CarritoItem i WHERE i.producto.id = :id")
+        int eliminarDeCarritos(@Param("id") Long id);
+
+        /** Elimina las reseñas del producto. */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("DELETE FROM Resena r WHERE r.producto.id = :id")
+        int eliminarResenas(@Param("id") Long id);
+
+        /** DELETE físico del producto. */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("DELETE FROM Producto p WHERE p.id = :id")
+        int eliminarPorId(@Param("id") Long id);
 
         /**
          * Búsqueda del catálogo con filtros opcionales (nulos = sin filtro).
