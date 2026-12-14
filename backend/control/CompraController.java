@@ -378,8 +378,8 @@ final class GeneradorPdfBiblioteca {
         String codigo = detalle.codigoEfectivo();
         String producto = detalle.nombreEfectivo();
         String orden = compra.getNumeroOrden() != null ? compra.getNumeroOrden() : ("#" + compra.getId());
-        String estudiante = compra.getUsuario().getNombre();
-        String correo = compra.getUsuario().getCorreo();
+        String estudiante = compra.nombreClienteEfectivo();
+        String correo = compra.correoClienteEfectivo();
         LocalDateTime momentoPago = compra.getFechaPago() != null ? compra.getFechaPago() : compra.getFecha();
         String fechaPago = momentoPago.format(FMT_FECHA);
         String metodo = compra.getMetodoPago() != null ? compra.getMetodoPago().etiqueta() : "Pago verificado";

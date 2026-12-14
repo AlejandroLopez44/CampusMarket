@@ -16,7 +16,8 @@
 --     ocurre al borrar:
 --       - Producto  → se borra de carritos y reseñas (CASCADE); el historial
 --                     de compras conserva una copia (SET NULL + snapshot).
---       - Usuario   → se borran su carrito, sus reseñas y sus compras (CASCADE).
+--       - Usuario   → se borran su carrito y sus reseñas (CASCADE); el historial
+--                     de compras e ingresos se conserva (SET NULL + snapshot).
 -- =====================================================================
 
 -- Extensión para búsquedas rápidas por texto (RNF: búsqueda < 2 s).
@@ -111,7 +112,11 @@ CREATE TABLE carrito_item (
 CREATE TABLE compra (
     id               BIGSERIAL     PRIMARY KEY,
     numero_orden     VARCHAR(30),                              -- Se asigna tras el INSERT (CM-AAAAMMDD-id)
-    usuario_id       BIGINT        NOT NULL,
+    -- Nullable: si el usuario elimina su cuenta, la orden conserva su copia
+    -- histórica (cliente_nombre y cliente_correo) y sigue contando en ingresos.
+    usuario_id       BIGINT,
+    cliente_nombre   VARCHAR(100)  NOT NULL DEFAULT '',
+    cliente_correo   VARCHAR(120)  NOT NULL DEFAULT '',
     fecha            TIMESTAMP     NOT NULL DEFAULT NOW(),
     estado           VARCHAR(20)   NOT NULL DEFAULT 'PENDIENTE_PAGO',
     total            NUMERIC(12,2) NOT NULL,                   -- Total en Bs.
@@ -126,8 +131,8 @@ CREATE TABLE compra (
     CONSTRAINT ck_compra_estado  CHECK (estado IN ('PENDIENTE_PAGO', 'PAGADA', 'CANCELADA')),
     CONSTRAINT ck_compra_total   CHECK (total > 0),
     CONSTRAINT ck_compra_metodo_pago CHECK (metodo_pago IS NULL OR metodo_pago IN ('PAGO_MOVIL', 'TRANSFERENCIA')),
-    -- Sprint 2: eliminar una cuenta elimina también su historial de órdenes.
-    CONSTRAINT fk_compra_usuario FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE
+    -- Sprint 2: eliminar una cuenta conserva las órdenes e ingresos históricos (SET NULL).
+    CONSTRAINT fk_compra_usuario FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE SET NULL
 );
 CREATE INDEX ix_compra_usuario ON compra (usuario_id, fecha DESC);   -- Historial ordenado por fecha
 CREATE INDEX ix_compra_estado  ON compra (estado, fecha DESC);       -- Listado del administrador por estado

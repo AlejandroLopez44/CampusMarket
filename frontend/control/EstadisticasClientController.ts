@@ -13,7 +13,7 @@
 import { ApiClient } from './ApiClient'
 
 export interface ProductoStockBajo { id: number; codigo: string; nombre: string; stock: number }
-export interface ProductoMasVendido { productoId: number; nombre: string; unidades: number; ingresos: number }
+export interface ProductoMasVendido { productoId: number | null; nombre: string; unidades: number; ingresos: number }
 export interface VentaDia { fecha: string; pagado: number; pendiente: number; ordenes: number }
 export interface OrdenReciente {
   id: number

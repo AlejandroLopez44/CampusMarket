@@ -55,11 +55,11 @@ public final class EstadisticasModel {
     /** Ventas de un día, separadas por estado (para el gráfico de barras). */
     public record VentaDia(LocalDate fecha, BigDecimal pagado, BigDecimal pendiente, long ordenes) { }
 
-    /** Orden reciente de cualquier estudiante (control del estado de cada compra). */
+    /** Orden reciente de cualquier estudiante (conserva nombre histórico aunque la cuenta se haya eliminado). */
     public record OrdenReciente(Long id, String numeroOrden, String cliente, LocalDateTime fecha,
                                 String estado, String estadoEtiqueta, BigDecimal total) {
         public static OrdenReciente desde(Compra c) {
-            return new OrdenReciente(c.getId(), c.getNumeroOrden(), c.getUsuario().getNombre(), c.getFecha(),
+            return new OrdenReciente(c.getId(), c.getNumeroOrden(), c.nombreClienteEfectivo(), c.getFecha(),
                     c.getEstado().name(), c.getEstado().etiqueta(), c.getTotal());
         }
     }
@@ -129,8 +129,11 @@ public final class EstadisticasModel {
                """)
         List<Compra> comprasDesde(@Param("desde") LocalDateTime desde);
 
-        /** Últimas órdenes de todos los estudiantes, con su comprador (JOIN FETCH evita N+1). */
-        @Query("SELECT c FROM Compra c JOIN FETCH c.usuario ORDER BY c.fecha DESC")
+        /**
+         * Últimas órdenes de todos los compradores (LEFT JOIN FETCH c.usuario incluye
+         * órdenes de usuarios eliminados usando su snapshot histórico).
+         */
+        @Query("SELECT c FROM Compra c LEFT JOIN FETCH c.usuario ORDER BY c.fecha DESC")
         List<Compra> ordenesRecientes(Pageable limite);
 
         /** Una sola fila: [cantidad de reseñas, calificación promedio]. */

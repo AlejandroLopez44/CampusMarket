@@ -2,21 +2,23 @@
  * =====================================================================
  * CompraClientController — Capa CONTROL (cliente) del módulo Compras.
  * ---------------------------------------------------------------------
- * HU-05 Generar Compra · HU-09 Consultar Compras.
- *
- * Responsabilidad única (SRP): llamadas REST de órdenes. Tras generar una
- * orden, sincroniza el carrito (que el backend vació) para que el ícono
- * del encabezado vuelva a 0.
- *
- * Nota de desacoplamiento: el frontend NO envía correos. El backend lo hace
- * por su cuenta después de confirmar la orden en la BD.
+ * Sprint 1: HU-05 Generar Compra · HU-09 Consultar Compras.
+ * Sprint 2:
+ *   • Consulta de compras y facturas para Estudiante y Administrador
+ *     (con filtro opcional por estado).
+ *   • Procesar Pago Simulado con comprobante completo (Pago Móvil / Transferencia).
+ *   • Biblioteca Virtual: listado y descarga de guías PDF desbloqueadas.
  * =====================================================================
  */
 import { ApiClient, type RespuestaApi } from './ApiClient'
 import { carritoController } from './CarritoClientController'
 
+export type EstadoCompra = 'PENDIENTE_PAGO' | 'PAGADA' | 'CANCELADA'
+export type MetodoPago = 'PAGO_MOVIL' | 'TRANSFERENCIA'
+
 export interface DetalleCompra {
-  productoId: number
+  productoId: number | null
+  codigo: string
   nombre: string
   cantidad: number
   precioUnitario: number
@@ -32,35 +34,81 @@ export interface ResumenCompra {
   moneda: 'Bs.'
 }
 
-/** Orden registrada / historial (HU-05, HU-09). */
+/** Orden registrada / historial (Estudiante y Administrador). */
 export interface Compra {
   id: number
   numeroOrden: string
   fecha: string
-  estado: 'PENDIENTE_PAGO' | 'PAGADA' | 'CANCELADA'
+  estado: EstadoCompra
   estadoEtiqueta: string
+  cliente: string
+  correoCliente: string
   total: number
   moneda: 'Bs.'
+  metodoPago: MetodoPago | null
+  metodoPagoEtiqueta: string | null
+  bancoOrigen: string | null
+  documentoPago: string | null
+  referenciaPago: string | null
+  fechaPago: string | null
   detalles: DetalleCompra[]
 }
 
-/** Factura de una orden: comprador + detalle + total (HU-05, HU-09). */
+/** Factura completa de una orden (comprador + comprobante de pago + detalle + total). */
 export interface Factura {
   id: number
   numeroOrden: string
   fecha: string
-  estado: Compra['estado']
+  estado: EstadoCompra
   estadoEtiqueta: string
   cliente: string
   correo: string
   telefono: string | null
+  metodoPago: MetodoPago | null
+  metodoPagoEtiqueta: string | null
+  bancoOrigen: string | null
+  documentoPago: string | null
+  referenciaPago: string | null
+  fechaPago: string | null
   detalles: DetalleCompra[]
   unidades: number
   total: number
   moneda: 'Bs.'
 }
 
+/** Datos del formulario "Procesar pago" (Sprint 2). */
+export interface ProcesarPagoDatos {
+  metodoPago: MetodoPago
+  bancoOrigen: string
+  documentoPago: string
+  referenciaPago: string
+}
+
+/** Material digital desbloqueado en la Biblioteca Virtual del estudiante (Sprint 2). */
+export interface RecursoBiblioteca {
+  compraId: number
+  detalleId: number
+  numeroOrden: string
+  fechaPago: string
+  productoId: number | null
+  codigoProducto: string
+  nombreProducto: string
+  nombreArchivo: string
+}
+
 class CompraClientController extends ApiClient {
+  /** Bancos venezolanos frecuentes para el formulario de pago simulado. */
+  readonly bancos = [
+    'Banesco',
+    'Banco de Venezuela',
+    'Banco Mercantil',
+    'BBVA Provincial',
+    'Bancamiga',
+    'Banco Nacional de Crédito (BNC)',
+    'Banco del Tesoro',
+    'Otro',
+  ] as const
+
   constructor() {
     super('/api/compras')
   }
@@ -70,35 +118,86 @@ class CompraClientController extends ApiClient {
     return this.get<ResumenCompra>('/resumen')
   }
 
-  /**
-   * POST /api/compras — registra la orden "Pendiente de Pago".
-   * Solo debe invocarse tras la confirmación EXPLÍCITA del usuario.
-   * @returns mensaje "Orden generada - N° ..." y la orden creada
-   * @throws ApiError 409 "Stock insuficiente del ..." / 400 carrito vacío
-   */
+  /** POST /api/compras — registra la orden "Pendiente de Pago". */
   async generar(): Promise<RespuestaApi<Compra>> {
     const r = await this.post<RespuestaApi<Compra>>()
-    carritoController.limpiar() // El backend ya vació el carrito en la misma transacción.
+    carritoController.limpiar()
     return r
   }
 
-  /** GET /api/compras — historial de la cuenta activa (HU-09). */
-  historial(): Promise<Compra[]> {
-    return this.get<Compra[]>()
+  /**
+   * GET /api/compras[?estado=...] — historial de órdenes.
+   * Estudiante = propias; Administrador = todas las del sistema.
+   */
+  historial(estado = ''): Promise<Compra[]> {
+    const qs = estado.trim() ? `?${new URLSearchParams({ estado: estado.trim() })}` : ''
+    return this.get<Compra[]>(qs)
   }
 
-  /** GET /api/compras/{id}/factura — factura de una orden propia. */
+  /** GET /api/compras/{id}/factura — factura de una orden (propia en estudiante, cualquiera en admin). */
   factura(id: number): Promise<Factura> {
     return this.get<Factura>(`/${id}/factura`)
   }
 
+  /** Formulario inicial para procesar pago simulado. */
+  pagoVacio(): ProcesarPagoDatos {
+    return {
+      metodoPago: 'PAGO_MOVIL',
+      bancoOrigen: 'Banesco',
+      documentoPago: '',
+      referenciaPago: '',
+    }
+  }
+
+  /** Validación previa en cliente de los datos del comprobante de pago (Sprint 2). */
+  validarPago(datos: ProcesarPagoDatos): Record<string, string> {
+    const e: Record<string, string> = {}
+    if (datos.metodoPago !== 'PAGO_MOVIL' && datos.metodoPago !== 'TRANSFERENCIA') {
+      e.metodoPago = 'Seleccione un método de pago válido'
+    }
+    const banco = datos.bancoOrigen.trim()
+    if (!banco || banco.length > 80) {
+      e.bancoOrigen = 'Seleccione o indique el banco de origen'
+    }
+    const doc = datos.documentoPago.trim()
+    if (doc.length < 6 || doc.length > 30) {
+      e.documentoPago = 'Ingrese la cédula o teléfono del pagador (6 a 30 caracteres)'
+    }
+    if (!/^[0-9]{6,12}$/.test(datos.referenciaPago.trim())) {
+      e.referenciaPago = 'La referencia debe contener entre 6 y 12 dígitos numéricos'
+    }
+    return e
+  }
+
+  /** POST /api/compras/{id}/pago-simulado — procesa el pago simulado con comprobante. */
+  registrarPagoSimulado(id: number, datos: ProcesarPagoDatos): Promise<RespuestaApi<Factura>> {
+    return this.post<RespuestaApi<Factura>>(`/${id}/pago-simulado`, {
+      metodoPago: datos.metodoPago,
+      bancoOrigen: datos.bancoOrigen.trim(),
+      documentoPago: datos.documentoPago.trim(),
+      referenciaPago: datos.referenciaPago.trim(),
+    })
+  }
+
+  /** GET /api/compras/biblioteca — lista las guías digitales desbloqueadas del estudiante. */
+  listarBiblioteca(): Promise<RecursoBiblioteca[]> {
+    return this.get<RecursoBiblioteca[]>('/biblioteca')
+  }
+
   /**
-   * POST /api/compras/{id}/pago-simulado — marca la orden como "Pagada".
-   * NO pide ni envía datos de pago: el pago real es de la 2.ª iteración.
-   * @throws ApiError 409 si la orden ya no está pendiente de pago
+   * GET /api/compras/biblioteca/{compraId}/items/{detalleId}/descargar
+   * Descarga el PDF 1.4 generado por el backend y lo guarda en el dispositivo del usuario.
    */
-  registrarPagoSimulado(id: number): Promise<RespuestaApi<Factura>> {
-    return this.post<RespuestaApi<Factura>>(`/${id}/pago-simulado`)
+  async descargarRecurso(compraId: number, detalleId: number, nombreFallback: string): Promise<void> {
+    const { blob, nombreArchivo } = await this.descargarBlob(`/biblioteca/${compraId}/items/${detalleId}/descargar`)
+    const url = URL.createObjectURL(blob)
+    const enlace = document.createElement('a')
+    enlace.href = url
+    enlace.download = nombreArchivo || nombreFallback || `CampusMarket-Guia-${detalleId}.pdf`
+    document.body.appendChild(enlace)
+    enlace.click()
+    document.body.removeChild(enlace)
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 }
 

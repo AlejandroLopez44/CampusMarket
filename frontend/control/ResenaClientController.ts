@@ -2,17 +2,16 @@
  * =====================================================================
  * ResenaClientController — Capa CONTROL (cliente) del módulo Reseñas.
  * ---------------------------------------------------------------------
- * HU-01 Consultar Reseña · HU-10 Insertar Reseña.
- *
- * Responsabilidad única (SRP): llamadas REST de reseñas y validación previa
- * (límite de caracteres y calificación). Las reglas "haber comprado" y
- * "1 reseña por producto" solo puede comprobarlas el servidor.
+ * Sprint 1: HU-01 Consultar Reseña · HU-10 Insertar Reseña.
+ * Sprint 2: Modificar Reseña propia (Estudiante) y Eliminar Reseña
+ *           (Estudiante autor o Moderación de Administrador).
  * =====================================================================
  */
 import { ApiClient, type RespuestaApi } from './ApiClient'
 
 export interface Resena {
   id: number
+  usuarioId: number
   autor: string
   fecha: string
   texto: string
@@ -42,7 +41,7 @@ class ResenaClientController extends ApiClient {
   }
 
   /**
-   * Validación local antes de enviar (HU-10).
+   * Validación local antes de publicar o actualizar (HU-10 / Sprint 2).
    * @returns mensaje de error o null si es válido
    */
   validar(texto: string, calificacion: number): string | null {
@@ -53,12 +52,19 @@ class ResenaClientController extends ApiClient {
     return null
   }
 
-  /**
-   * POST /api/productos/{id}/resenas (HU-10).
-   * @throws ApiError 403 (no compró el producto) · 409 (ya tiene reseña)
-   */
+  /** POST /api/productos/{id}/resenas (HU-10: requiere compra PAGADA). */
   insertar(productoId: number, texto: string, calificacion: number): Promise<RespuestaApi<Resena>> {
     return this.post(`/${productoId}/resenas`, { texto: texto.trim(), calificacion })
+  }
+
+  /** PUT /api/productos/{productoId}/resenas/{resenaId} — Sprint 2 (solo ESTUDIANTE autor). */
+  actualizar(productoId: number, resenaId: number, texto: string, calificacion: number): Promise<RespuestaApi<Resena>> {
+    return this.put(`/${productoId}/resenas/${resenaId}`, { texto: texto.trim(), calificacion })
+  }
+
+  /** DELETE /api/productos/{productoId}/resenas/{resenaId} — Sprint 2 (autor o ADMINISTRADOR). */
+  eliminar(productoId: number, resenaId: number): Promise<RespuestaApi<null>> {
+    return this.delete(`/${productoId}/resenas/${resenaId}`)
   }
 }
 

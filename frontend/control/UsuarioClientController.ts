@@ -2,7 +2,8 @@
  * =====================================================================
  * UsuarioClientController — Capa CONTROL (cliente) del módulo Usuario.
  * ---------------------------------------------------------------------
- * HU-07 Registro de Cuenta · HU-02 Consultar Perfil (+ login/logout).
+ * Sprint 1: HU-07 Registro de Cuenta · HU-02 Consultar Perfil (+ login/logout).
+ * Sprint 2: Modificar y Eliminar Perfil propio + Moderación de usuarios (Admin).
  *
  * Responsabilidad única (SRP): llamadas REST de usuario, validación previa
  * de formularios y el ESTADO DE SESIÓN compartido por toda la interfaz.
@@ -17,7 +18,7 @@ import { ApiClient, ApiError, type RespuestaApi } from './ApiClient'
 
 export type Rol = 'ESTUDIANTE' | 'ADMINISTRADOR'
 
-/** Perfil de solo lectura (HU-02): Nombre, Correo UCAB, Rol y Teléfono. */
+/** Perfil del usuario autenticado (HU-02). */
 export interface Perfil {
   id: number
   nombre: string
@@ -33,6 +34,31 @@ export interface RegistroDatos {
   telefono: string
   password: string
   confirmarPassword: string
+}
+
+/** Sprint 2 — Datos para actualizar el perfil propio. */
+export interface ActualizarPerfilDatos {
+  nombre: string
+  telefono: string
+  passwordActual?: string
+  passwordNueva?: string
+}
+
+/** Sprint 2 — Usuario listado en el panel de moderación del administrador. */
+export interface UsuarioAdmin {
+  id: number
+  nombre: string
+  correo: string
+  rol: Rol
+  telefono: string | null
+  fechaRegistro: string
+}
+
+/** Sprint 2 — Datos editables de un usuario por el administrador. */
+export interface AdminActualizarUsuarioDatos {
+  nombre: string
+  telefono: string
+  rol: Rol
 }
 
 class UsuarioClientController extends ApiClient {
@@ -72,9 +98,13 @@ class UsuarioClientController extends ApiClient {
     return UsuarioClientController.MAX_TELEFONO
   }
 
+  /** Limpia el estado de sesión en memoria (p. ej. al expirar cookie o eliminar cuenta). */
+  limpiarSesionLocal(): void {
+    this.estado.usuario = null
+  }
+
   /**
-   * Validación en el cliente (UX inmediata). El backend repite TODAS las
-   * reglas: el cliente nunca es la única barrera.
+   * Validación en el cliente del registro (UX inmediata).
    * @returns mapa campo → mensaje; vacío si todo es válido
    */
   validarRegistro(d: RegistroDatos): Record<string, string> {
@@ -91,10 +121,42 @@ class UsuarioClientController extends ApiClient {
     return errores
   }
 
-  /**
-   * POST /registro (HU-07). No inicia sesión automáticamente: el usuario
-   * luego entra con sus credenciales.
-   */
+  /** Sprint 2 — Validación previa del formulario "Editar perfil". */
+  validarActualizacionPerfil(d: ActualizarPerfilDatos): Record<string, string> {
+    const errores: Record<string, string> = {}
+    const nombre = d.nombre.trim()
+    if (nombre.length < 2 || nombre.length > 100) {
+      errores.nombre = 'El nombre debe tener entre 2 y 100 caracteres'
+    }
+    if (d.telefono.trim() && !UsuarioClientController.REGEX_TELEFONO.test(d.telefono.trim())) {
+      errores.telefono = 'Use un código 0412, 0414, 0416, 0424, 0426 o 0212 y 7 dígitos (ej. 0414-1234567)'
+    }
+    const nueva = d.passwordNueva ?? ''
+    if (nueva.trim().length > 0 || nueva.length > 0) {
+      if (!(d.passwordActual ?? '').trim()) {
+        errores.passwordActual = 'Ingrese su contraseña actual para confirmar el cambio'
+      }
+      if (nueva.length < 8 || nueva.length > 64) {
+        errores.passwordNueva = 'La contraseña nueva debe tener entre 8 y 64 caracteres'
+      }
+    }
+    return errores
+  }
+
+  /** Sprint 2 — Validación previa para edición de usuario por el administrador. */
+  validarActualizacionAdmin(d: AdminActualizarUsuarioDatos): Record<string, string> {
+    const errores: Record<string, string> = {}
+    const nombre = d.nombre.trim()
+    if (nombre.length < 2 || nombre.length > 100) {
+      errores.nombre = 'El nombre debe tener entre 2 y 100 caracteres'
+    }
+    if (d.telefono.trim() && !UsuarioClientController.REGEX_TELEFONO.test(d.telefono.trim())) {
+      errores.telefono = 'Use un código 0412, 0414, 0416, 0424, 0426 o 0212 y 7 dígitos (ej. 0414-1234567)'
+    }
+    return errores
+  }
+
+  /** POST /registro (HU-07). */
   registrar(d: RegistroDatos): Promise<RespuestaApi<Perfil>> {
     return this.post('/registro', {
       nombre: d.nombre.trim(),
@@ -116,32 +178,78 @@ class UsuarioClientController extends ApiClient {
     try {
       await this.post('/logout')
     } finally {
-      this.estado.usuario = null
+      this.limpiarSesionLocal()
     }
   }
 
   /**
-   * GET /perfil (HU-02). Lectura directa desde la BD (no del caché local),
-   * para reflejar siempre los datos reales de la sesión activa.
-   * @throws ApiError 503 con "Error al cargar la información del perfil. Intente nuevamente"
+   * GET /perfil (HU-02). Lectura directa desde la BD.
+   * @param silencioso si es true, un 401 no dispara el diálogo global de sesión expirada
    */
-  async consultarPerfil(): Promise<Perfil> {
-    const perfil = await this.get<Perfil>('/perfil')
+  async consultarPerfil(silencioso = false): Promise<Perfil> {
+    const perfil = await this.get<Perfil>('/perfil', silencioso)
     this.estado.usuario = perfil
     return perfil
   }
 
-  /**
-   * Al recargar la página, recupera la sesión si la cookie sigue vigente.
-   * Un 401 aquí es normal (no hay sesión) y se ignora en silencio.
-   */
+  /** Al recargar la página, recupera la sesión si la cookie sigue vigente. */
   async restaurarSesion(): Promise<void> {
     try {
-      await this.consultarPerfil()
+      await this.consultarPerfil(true)
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 401) console.warn('No se pudo restaurar la sesión', e)
-      this.estado.usuario = null
+      this.limpiarSesionLocal()
     }
+  }
+
+  /** PUT /api/usuarios/perfil — Sprint 2: actualiza nombre, teléfono y opcionalmente clave. */
+  async actualizarPerfil(d: ActualizarPerfilDatos): Promise<RespuestaApi<Perfil>> {
+    const r = await this.put<RespuestaApi<Perfil>>('/perfil', {
+      nombre: d.nombre.trim(),
+      telefono: d.telefono.trim(),
+      passwordActual: d.passwordActual ?? '',
+      passwordNueva: d.passwordNueva ?? '',
+    })
+    this.estado.usuario = r.datos
+    return r
+  }
+
+  /** DELETE /api/usuarios/perfil — Sprint 2: elimina físicamente la cuenta propia. */
+  async eliminarPerfil(passwordActual: string): Promise<RespuestaApi<null>> {
+    const r = await this.delete<RespuestaApi<null>>('/perfil', { passwordActual })
+    this.limpiarSesionLocal()
+    return r
+  }
+
+  // ------------------------- Moderación (solo ADMINISTRADOR) -------------------------
+
+  /** GET /api/usuarios — lista todos los usuarios registrados. */
+  listarUsuarios(): Promise<UsuarioAdmin[]> {
+    return this.get<UsuarioAdmin[]>('')
+  }
+
+  /** PUT /api/usuarios/{id} — edita nombre, teléfono y rol de un usuario. */
+  async actualizarUsuarioAdmin(id: number, d: AdminActualizarUsuarioDatos): Promise<RespuestaApi<UsuarioAdmin>> {
+    const r = await this.put<RespuestaApi<UsuarioAdmin>>(`/${id}`, {
+      nombre: d.nombre.trim(),
+      telefono: d.telefono.trim(),
+      rol: d.rol,
+    })
+    if (this.estado.usuario?.id === id) {
+      this.estado.usuario = {
+        id: r.datos.id,
+        nombre: r.datos.nombre,
+        correo: r.datos.correo,
+        rol: r.datos.rol,
+        telefono: r.datos.telefono,
+      }
+    }
+    return r
+  }
+
+  /** DELETE /api/usuarios/{id} — elimina físicamente a otro usuario. */
+  eliminarUsuarioAdmin(id: number): Promise<RespuestaApi<null>> {
+    return this.delete<RespuestaApi<null>>(`/${id}`)
   }
 }
 

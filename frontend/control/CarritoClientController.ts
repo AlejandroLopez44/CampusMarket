@@ -2,7 +2,8 @@
  * =====================================================================
  * CarritoClientController — Capa CONTROL (cliente) del módulo Carrito.
  * ---------------------------------------------------------------------
- * HU-04 Agregar a Carrito · HU-08 Consultar Carrito.
+ * Sprint 1: HU-04 Agregar a Carrito · HU-08 Consultar Carrito.
+ * Sprint 2: Modificar cantidad de un ítem y Eliminar un ítem específico.
  *
  * Responsabilidad única (SRP): operaciones del carrito y el estado reactivo
  * que alimenta el ícono/badge del encabezado.
@@ -16,9 +17,7 @@
  * Patrón Strategy + SOLID:
  *   • OCP/DIP: el controlador trabaja contra la interfaz AlmacenCarrito y no
  *     sabe DÓNDE se guardan los ítems. Cambiar de modo = cambiar de estrategia.
- *     Un tercer almacén (p. ej. sincronizado entre pestañas) no tocaría las vistas.
- *   • LSP: AlmacenInvitado y AlmacenServidor son intercambiables: ambos
- *     devuelven los mismos tipos (Carrito, Disponibilidad).
+ *   • LSP: AlmacenInvitado y AlmacenServidor son intercambiables.
  * =====================================================================
  */
 import { reactive } from 'vue'
@@ -67,6 +66,7 @@ interface ItemLocal {
 interface Http {
   get<T>(ruta: string): Promise<T>
   post<T>(ruta: string, cuerpo?: unknown): Promise<T>
+  put<T>(ruta: string, cuerpo?: unknown): Promise<T>
   eliminar<T>(ruta: string): Promise<T>
 }
 
@@ -75,6 +75,8 @@ interface AlmacenCarrito {
   consultar(): Promise<Carrito>
   verificar(productoId: number, cantidad: number): Promise<Disponibilidad>
   agregar(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>>
+  actualizarCantidad(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>>
+  eliminarItem(productoId: number): Promise<RespuestaApi<Carrito>>
   vaciar(): Promise<void>
 }
 
@@ -91,18 +93,28 @@ class AlmacenServidor implements AlmacenCarrito {
     return this.http.get<Carrito>('')
   }
 
-  /** GET /api/carrito/disponibilidad (el servidor lee lo que ya hay en el carrito guardado). */
+  /** GET /api/carrito/disponibilidad */
   verificar(productoId: number, cantidad: number): Promise<Disponibilidad> {
     const qs = new URLSearchParams({ productoId: String(productoId), cantidad: String(cantidad) })
     return this.http.get<Disponibilidad>(`/disponibilidad?${qs}`)
   }
 
-  /** POST /api/carrito/items: el servidor re-verifica el stock y guarda. */
+  /** POST /api/carrito/items */
   agregar(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
     return this.http.post<RespuestaApi<Carrito>>('/items', { productoId, cantidad })
   }
 
-  /** DELETE /api/carrito: vacía el carrito guardado en la BD. */
+  /** PUT /api/carrito/items/{productoId} — Sprint 2 */
+  actualizarCantidad(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
+    return this.http.put<RespuestaApi<Carrito>>(`/items/${productoId}`, { cantidad })
+  }
+
+  /** DELETE /api/carrito/items/{productoId} — Sprint 2 */
+  eliminarItem(productoId: number): Promise<RespuestaApi<Carrito>> {
+    return this.http.eliminar<RespuestaApi<Carrito>>(`/items/${productoId}`)
+  }
+
+  /** DELETE /api/carrito */
   async vaciar(): Promise<void> {
     await this.http.eliminar('')
   }
@@ -129,7 +141,7 @@ class AlmacenInvitado implements AlmacenCarrito {
     }
   }
 
-  /** Guarda los ítems en el navegador (si el navegador lo bloquea, el carrito solo dura esta visita). */
+  /** Guarda los ítems en el navegador. */
   escribir(items: ItemLocal[]): void {
     try {
       localStorage.setItem(AlmacenInvitado.CLAVE, JSON.stringify(items))
@@ -138,15 +150,12 @@ class AlmacenInvitado implements AlmacenCarrito {
     }
   }
 
-  /** Borra el carrito del navegador (tras unirlo al de la cuenta, o cuando el usuario lo vacía). */
+  /** Borra el carrito del navegador. */
   async vaciar(): Promise<void> {
     this.escribir([])
   }
 
-  /**
-   * POST /api/carrito/cotizacion: el servidor calcula precios y totales reales.
-   * Además limpia del navegador los productos que ya no existen en el catálogo.
-   */
+  /** POST /api/carrito/cotizacion: el servidor calcula precios y totales reales. */
   async consultar(): Promise<Carrito> {
     const items = this.leer()
     if (items.length === 0) return { ...CARRITO_VACIO }
@@ -163,10 +172,7 @@ class AlmacenInvitado implements AlmacenCarrito {
     return this.http.get<Disponibilidad>(`/disponibilidad?${qs}`)
   }
 
-  /**
-   * Re-verifica el stock (como hace el servidor para el estudiante) y, si
-   * alcanza, guarda en el navegador. Si no alcanza, lanza el mismo 409.
-   */
+  /** Re-verifica stock y guarda en el navegador. */
   async agregar(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
     const d = await this.verificar(productoId, cantidad)
     if (!d.disponible) throw new ApiError(409, d.mensaje, {}, { stockActual: d.stockActual })
@@ -176,6 +182,35 @@ class AlmacenInvitado implements AlmacenCarrito {
     else items.push({ productoId, cantidad })
     this.escribir(items)
     return { mensaje: 'Producto agregado al carrito exitosamente', datos: await this.consultar() }
+  }
+
+  /**
+   * Sprint 2 — Actualiza la cantidad total de un producto en el carrito de invitado.
+   * Valida contra /disponibilidad pasando enCarrito=0 (porque cantidad ya es el nuevo total).
+   */
+  async actualizarCantidad(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
+    const items = this.leer()
+    const existente = items.find(i => i.productoId === productoId)
+    if (!existente) throw new ApiError(404, 'El producto no se encuentra en tu carrito.')
+
+    const qs = new URLSearchParams({ productoId: String(productoId), cantidad: String(cantidad), enCarrito: '0' })
+    const d = await this.http.get<Disponibilidad>(`/disponibilidad?${qs}`)
+    if (!d.disponible) throw new ApiError(409, d.mensaje, {}, { stockActual: d.stockActual })
+
+    existente.cantidad = cantidad
+    this.escribir(items)
+    return { mensaje: 'Cantidad actualizada en tu carrito.', datos: await this.consultar() }
+  }
+
+  /** Sprint 2 — Elimina un ítem individual del carrito de invitado y recotiza. */
+  async eliminarItem(productoId: number): Promise<RespuestaApi<Carrito>> {
+    const items = this.leer()
+    const restantes = items.filter(i => i.productoId !== productoId)
+    if (restantes.length === items.length) {
+      throw new ApiError(404, 'El producto no se encuentra en tu carrito.')
+    }
+    this.escribir(restantes)
+    return { mensaje: 'Producto eliminado de tu carrito.', datos: await this.consultar() }
   }
 }
 
@@ -192,8 +227,12 @@ class CarritoClientController extends ApiClient {
 
   constructor() {
     super('/api/carrito')
-    // Se prestan los métodos HTTP protegidos a las estrategias (inyección por constructor).
-    const http: Http = { get: r => this.get(r), post: (r, c) => this.post(r, c), eliminar: r => this.eliminar(r) }
+    const http: Http = {
+      get: r => this.get(r),
+      post: (r, c) => this.post(r, c),
+      put: (r, c) => this.put(r, c),
+      eliminar: r => this.delete(r),
+    }
     this.invitado = new AlmacenInvitado(http)
     this.servidor = new AlmacenServidor(http)
     this.almacen = this.invitado
@@ -209,10 +248,7 @@ class CarritoClientController extends ApiClient {
     return this.estado.modo === 'invitado'
   }
 
-  /**
-   * Cambia de estrategia según el rol y refresca el ícono.
-   * @param modo 'invitado' (sin sesión), 'estudiante' o 'deshabilitado' (admin)
-   */
+  /** Cambia de estrategia según el rol y refresca el ícono. */
   async usarModo(modo: ModoCarrito): Promise<void> {
     this.estado.modo = modo
     if (modo === 'deshabilitado') {
@@ -236,34 +272,38 @@ class CarritoClientController extends ApiClient {
     return this.almacen.verificar(productoId, cantidad)
   }
 
-  /**
-   * HU-04 paso 3 (tras la confirmación del usuario): agrega y actualiza el ícono.
-   * @throws ApiError 409 si el stock cambió entre la verificación y la confirmación
-   */
+  /** HU-04 paso 3: agrega y actualiza el ícono. */
   async agregar(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
     const r = await this.almacen.agregar(productoId, cantidad)
     this.actualizarEstado(r.datos)
     return r
   }
 
-  /**
-   * Al iniciar sesión como estudiante: une el carrito del navegador con el
-   * de la cuenta (POST /fusion) y borra el del navegador.
-   * @returns mensaje del servidor con los ajustes, o null si no había nada que unir
-   */
+  /** Sprint 2 — Modifica la cantidad de un ítem del carrito actual. */
+  async actualizarCantidad(productoId: number, cantidad: number): Promise<RespuestaApi<Carrito>> {
+    const r = await this.almacen.actualizarCantidad(productoId, cantidad)
+    this.actualizarEstado(r.datos)
+    return r
+  }
+
+  /** Sprint 2 — Elimina un ítem específico del carrito actual. */
+  async eliminarItem(productoId: number): Promise<RespuestaApi<Carrito>> {
+    const r = await this.almacen.eliminarItem(productoId)
+    this.actualizarEstado(r.datos)
+    return r
+  }
+
+  /** Al iniciar sesión como estudiante: une el carrito del navegador con el de la cuenta. */
   async fusionarCarritoInvitado(): Promise<string | null> {
     const items = this.invitado.leer()
     if (items.length === 0) return null
     const r = await this.post<RespuestaApi<Carrito>>('/fusion', { items })
-    this.invitado.vaciar()
+    await this.invitado.vaciar()
     this.actualizarEstado(r.datos)
     return r.mensaje
   }
 
-  /**
-   * Vacía el carrito del modo actual (navegador o BD) y pone el ícono en 0.
-   * Salida para no quedar atrapado si un producto se quedó sin stock al comprar.
-   */
+  /** Vacía el carrito del modo actual (navegador o BD) y pone el ícono en 0. */
   async vaciar(): Promise<void> {
     if (!this.habilitado) return
     await this.almacen.vaciar()
