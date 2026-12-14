@@ -6,7 +6,16 @@
  */
 
 /** Vistas a las que se puede navegar desde cualquier pantalla. */
-export type Destino = 'inicio' | 'productos' | 'carrito' | 'compra' | 'compras' | 'cuenta' | 'perfil'
+export type Destino =
+  | 'inicio'
+  | 'productos'
+  | 'carrito'
+  | 'compra'
+  | 'compras'
+  | 'biblioteca'
+  | 'usuarios'
+  | 'cuenta'
+  | 'perfil'
 
 /** Botón de un diálogo modal (DialogoView). */
 export interface BotonDialogo {

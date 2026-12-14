@@ -65,6 +65,19 @@ class ProductoClientController extends ApiClient {
     return { codigo: '', nombre: '', descripcion: '', categoria: 'Papelería', precio: null, stock: null, imagenUrl: '' }
   }
 
+  /** Prellena el formulario a partir de un producto existente (Sprint 2: edición). */
+  formularioDesde(p: Producto): ProductoFormulario {
+    return {
+      codigo: p.codigo,
+      nombre: p.nombre,
+      descripcion: p.descripcion ?? '',
+      categoria: p.categoria,
+      precio: p.precio,
+      stock: p.stock,
+      imagenUrl: p.imagenUrl,
+    }
+  }
+
   /**
    * Validación en cliente de las reglas HU-03:
    * precio > 0, stock ≥ 0 (entero; 0 = "Agotado"), código con formato e imagen obligatoria.
@@ -106,6 +119,16 @@ class ProductoClientController extends ApiClient {
   /** POST /api/productos — persiste tras la confirmación del administrador. */
   registrar(f: ProductoFormulario): Promise<RespuestaApi<Producto>> {
     return this.post('', this.normalizar(f))
+  }
+
+  /** PUT /api/productos/{id} — Sprint 2: modifica un producto existente (solo ADMINISTRADOR). */
+  actualizar(id: number, f: ProductoFormulario): Promise<RespuestaApi<Producto>> {
+    return this.put(`/${id}`, this.normalizar(f))
+  }
+
+  /** DELETE /api/productos/{id} — Sprint 2: elimina físicamente un producto (solo ADMINISTRADOR). */
+  eliminar(id: number): Promise<RespuestaApi<null>> {
+    return this.delete(`/${id}`)
   }
 
   /** Convierte el formulario al formato que espera el backend (números reales, textos recortados). */
