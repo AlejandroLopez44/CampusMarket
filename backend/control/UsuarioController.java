@@ -136,12 +136,13 @@ public class UsuarioController {
         return new RespuestaApi<>("Usuario \"" + u.nombre() + "\" actualizado con éxito.", u);
     }
 
-    /** DELETE /api/usuarios/{id} — elimina FÍSICAMENTE a otro usuario. */
+    /** DELETE /api/usuarios/{id} — elimina FÍSICAMENTE a otro usuario (preservando sus compras históricas). */
     @DeleteMapping("/{id}")
     RespuestaApi<Void> eliminarUsuario(@PathVariable Long id, HttpSession sesion) {
         sesionActiva.exigirAdministrador(sesion);
         String nombre = usuarioService.adminEliminar(sesionActiva.usuarioId(sesion), id);
-        return new RespuestaApi<>("Usuario \"" + nombre + "\" eliminado del sistema.", null);
+        return new RespuestaApi<>("Usuario \"" + nombre + "\" eliminado del sistema. "
+                + "Las órdenes e ingresos asociados se conservan en el historial.", null);
     }
 }
 
@@ -263,14 +264,14 @@ class UsuarioServiceImpl implements UsuarioService {
         return PerfilResponse.desde(usuarios.save(u));
     }
 
-    /** Sprint 2 — Eliminar Perfil propio: confirma contraseña y protege al último administrador. */
+    /** Sprint 2 — Eliminar Perfil propio: confirma contraseña, protege último admin y preserva compras. */
     @Override
     @Transactional
     public void eliminarPerfil(Long usuarioId, EliminarPerfilRequest req) {
         Usuario u = propio(usuarioId);
         verificarPasswordActual(u, req.passwordActual());
         protegerUltimoAdmin(u);
-        usuarios.eliminarPorId(u.getId());
+        eliminarFisicamentePreservandoCompras(u);
     }
 
     @Override
@@ -304,8 +305,18 @@ class UsuarioServiceImpl implements UsuarioService {
         Usuario u = existente(id);
         protegerUltimoAdmin(u);
         String nombre = u.getNombre();
-        usuarios.eliminarPorId(id);
+        eliminarFisicamentePreservandoCompras(u);
         return nombre;
+    }
+
+    /**
+     * Respalda el snapshot histórico de compras, desvincula las órdenes (usuario_id = NULL)
+     * y ejecuta el DELETE físico del usuario (carrito y reseñas caen por CASCADE).
+     */
+    private void eliminarFisicamentePreservandoCompras(Usuario u) {
+        usuarios.respaldarSnapshotCompras(u.getId(), u.getNombre(), u.getCorreo());
+        usuarios.desvincularCompras(u.getId());
+        usuarios.eliminarPorId(u.getId());
     }
 
     // ------------------------- Auxiliares -------------------------

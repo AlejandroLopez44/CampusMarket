@@ -246,8 +246,27 @@ public final class UsuarioModel {
         List<Usuario> findAllByOrderByFechaRegistroDesc();
 
         /**
-         * DELETE físico. La BD borra en cascada su carrito, reseñas y compras
-         * (ON DELETE CASCADE). clearAutomatically evita entidades obsoletas en caché.
+         * Asegura que cualquier orden previa conserve nombre y correo del comprador
+         * antes de desvincular al usuario.
+         */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("""
+               UPDATE Compra c
+               SET c.clienteNombre = :nombre, c.clienteCorreo = :correo
+               WHERE c.usuario.id = :usuarioId AND (c.clienteNombre = '' OR c.clienteCorreo = '')
+               """)
+        int respaldarSnapshotCompras(@Param("usuarioId") Long usuarioId,
+                                     @Param("nombre") String nombre,
+                                     @Param("correo") String correo);
+
+        /** Desacopla las órdenes del usuario antes de su borrado físico (conservan su snapshot histórico). */
+        @Modifying(flushAutomatically = true, clearAutomatically = true)
+        @Query("UPDATE Compra c SET c.usuario = null WHERE c.usuario.id = :usuarioId")
+        int desvincularCompras(@Param("usuarioId") Long usuarioId);
+
+        /**
+         * DELETE físico. La BD borra en cascada su carrito y sus reseñas (ON DELETE CASCADE),
+         * mientras que sus compras e ingresos quedan preservados con usuario_id = NULL.
          */
         @Modifying(flushAutomatically = true, clearAutomatically = true)
         @Query("DELETE FROM Usuario u WHERE u.id = :id")

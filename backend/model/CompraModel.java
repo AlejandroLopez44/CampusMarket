@@ -73,9 +73,16 @@ public final class CompraModel {
         @Column(name = "numero_orden", unique = true, length = 30)
         private String numeroOrden;
 
-        @ManyToOne(fetch = FetchType.LAZY, optional = false)
-        @JoinColumn(name = "usuario_id", nullable = false)
+        /** Nullable (ON DELETE SET NULL): si el usuario se borra, la orden y sus ingresos sobreviven. */
+        @ManyToOne(fetch = FetchType.LAZY, optional = true)
+        @JoinColumn(name = "usuario_id")
         private Usuario usuario;
+
+        @Column(name = "cliente_nombre", nullable = false, length = 100)
+        private String clienteNombre = "";
+
+        @Column(name = "cliente_correo", nullable = false, length = 120)
+        private String clienteCorreo = "";
 
         @Column(nullable = false)
         private LocalDateTime fecha = LocalDateTime.now();
@@ -109,7 +116,11 @@ public final class CompraModel {
 
         protected Compra() { }
 
-        public Compra(Usuario usuario) { this.usuario = usuario; }
+        public Compra(Usuario usuario) {
+            this.usuario = usuario;
+            this.clienteNombre = usuario != null ? usuario.getNombre() : "";
+            this.clienteCorreo = usuario != null ? usuario.getCorreo() : "";
+        }
 
         /**
          * Añade un renglón copiando código, nombre y precio vigentes del producto
@@ -150,6 +161,8 @@ public final class CompraModel {
         public Long getId() { return id; }
         public String getNumeroOrden() { return numeroOrden; }
         public Usuario getUsuario() { return usuario; }
+        public String getClienteNombre() { return clienteNombre; }
+        public String getClienteCorreo() { return clienteCorreo; }
         public LocalDateTime getFecha() { return fecha; }
         public EstadoCompra getEstado() { return estado; }
         public BigDecimal getTotal() { return total; }
@@ -159,6 +172,23 @@ public final class CompraModel {
         public String getReferenciaPago() { return referenciaPago; }
         public LocalDateTime getFechaPago() { return fechaPago; }
         public List<CompraDetalle> getDetalles() { return detalles; }
+
+        /** Nombre del comprador, seguro incluso si la cuenta del usuario fue eliminada. */
+        public String nombreClienteEfectivo() {
+            if (usuario != null) return usuario.getNombre();
+            return (clienteNombre != null && !clienteNombre.isBlank()) ? clienteNombre : "Usuario eliminado";
+        }
+
+        /** Correo del comprador, seguro incluso si la cuenta del usuario fue eliminada. */
+        public String correoClienteEfectivo() {
+            if (usuario != null) return usuario.getCorreo();
+            return (clienteCorreo != null && !clienteCorreo.isBlank()) ? clienteCorreo : "Cuenta eliminada";
+        }
+
+        /** Teléfono del comprador (null si no registró teléfono o si la cuenta fue eliminada). */
+        public String telefonoClienteEfectivo() {
+            return usuario != null ? usuario.getTelefono() : null;
+        }
     }
 
     @Entity(name = "CompraDetalle")
@@ -277,7 +307,7 @@ public final class CompraModel {
             MetodoPago mp = c.getMetodoPago();
             return new CompraResponse(
                     c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
-                    c.getEstado().etiqueta(), c.getUsuario().getNombre(), c.getUsuario().getCorreo(),
+                    c.getEstado().etiqueta(), c.nombreClienteEfectivo(), c.correoClienteEfectivo(),
                     c.getTotal(), "Bs.",
                     mp != null ? mp.name() : null, mp != null ? mp.etiqueta() : null,
                     c.getBancoOrigen(), c.getDocumentoPago(), c.getReferenciaPago(), c.getFechaPago(),
@@ -300,8 +330,8 @@ public final class CompraModel {
             MetodoPago mp = c.getMetodoPago();
             return new FacturaResponse(
                     c.getId(), c.getNumeroOrden(), c.getFecha(), c.getEstado().name(),
-                    c.getEstado().etiqueta(), c.getUsuario().getNombre(), c.getUsuario().getCorreo(),
-                    c.getUsuario().getTelefono(),
+                    c.getEstado().etiqueta(), c.nombreClienteEfectivo(), c.correoClienteEfectivo(),
+                    c.telefonoClienteEfectivo(),
                     mp != null ? mp.name() : null, mp != null ? mp.etiqueta() : null,
                     c.getBancoOrigen(), c.getDocumentoPago(), c.getReferenciaPago(), c.getFechaPago(),
                     detalles, detalles.stream().mapToInt(DetalleResponse::cantidad).sum(),
@@ -332,10 +362,10 @@ public final class CompraModel {
 
     public interface CompraRepository extends JpaRepository<Compra, Long> {
 
-        /** Historial de la cuenta activa, de la más reciente a la más antigua (JOIN FETCH evita N+1). */
+        /** Historial de la cuenta activa, de la más reciente a la más antigua (LEFT JOIN FETCH evita N+1). */
         @Query("""
                SELECT DISTINCT c FROM Compra c
-               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE c.usuario.id = :usuarioId
@@ -343,10 +373,13 @@ public final class CompraModel {
                """)
         List<Compra> historialDeUsuario(@Param("usuarioId") Long usuarioId);
 
-        /** Listado global para el ADMINISTRADOR, con filtro opcional por estado. */
+        /**
+         * Listado global para el ADMINISTRADOR, con filtro opcional por estado.
+         * Usa LEFT JOIN FETCH c.usuario para incluir también compras de usuarios eliminados.
+         */
         @Query("""
                SELECT DISTINCT c FROM Compra c
-               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE (:estado IS NULL OR c.estado = :estado)
@@ -360,17 +393,20 @@ public final class CompraModel {
          */
         @Query("""
                SELECT c FROM Compra c
-               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE c.id = :id AND c.usuario.id = :usuarioId
                """)
         Optional<Compra> buscarDeUsuario(@Param("id") Long id, @Param("usuarioId") Long usuarioId);
 
-        /** Consulta de cualquier factura por id (para uso del ADMINISTRADOR). */
+        /**
+         * Consulta de cualquier factura por id (para uso del ADMINISTRADOR).
+         * Usa LEFT JOIN FETCH c.usuario para soportar facturas de usuarios ya eliminados.
+         */
         @Query("""
                SELECT c FROM Compra c
-               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE c.id = :id
@@ -380,7 +416,7 @@ public final class CompraModel {
         /** Compras PAGADAS del estudiante para poblar su Biblioteca Virtual. */
         @Query("""
                SELECT DISTINCT c FROM Compra c
-               JOIN FETCH c.usuario
+               LEFT JOIN FETCH c.usuario
                LEFT JOIN FETCH c.detalles d
                LEFT JOIN FETCH d.producto
                WHERE c.usuario.id = :usuarioId

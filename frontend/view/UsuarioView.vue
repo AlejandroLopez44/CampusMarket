@@ -67,11 +67,16 @@ const aviso = ref<{ tipo: 'exito' | 'error'; texto: string } | null>(null)
 const registro = reactive<RegistroDatos>({ nombre: '', correo: '', telefono: '', password: '', confirmarPassword: '' })
 const erroresRegistro = ref<Record<string, string>>({})
 const login = reactive({ correo: '', password: '' })
-const verClave = ref(false)
+const verClaveLogin = ref(false)
+const verClaveRegistro = ref(false)
+const verClaveRegistroConfirmar = ref(false)
 
 function cambiarPestana(p: 'registro' | 'login'): void {
   pestana.value = p
   aviso.value = null
+  verClaveLogin.value = false
+  verClaveRegistro.value = false
+  verClaveRegistroConfirmar.value = false
 }
 
 async function registrar(): Promise<void> {
@@ -121,11 +126,13 @@ const formPerfil = reactive<ActualizarPerfilDatos>({
   passwordNueva: '',
 })
 const erroresPerfil = ref<Record<string, string>>({})
-const verClavePerfil = ref(false)
+const verClavePerfilActual = ref(false)
+const verClavePerfilNueva = ref(false)
 
 // Eliminar cuenta propia
 const mostrarZonaPeligro = ref(false)
 const passwordEliminar = ref('')
+const verClaveEliminar = ref(false)
 const errorEliminar = ref('')
 
 async function cargarPerfil(): Promise<void> {
@@ -134,6 +141,7 @@ async function cargarPerfil(): Promise<void> {
   editandoPerfil.value = false
   mostrarZonaPeligro.value = false
   passwordEliminar.value = ''
+  verClaveEliminar.value = false
   errorEliminar.value = ''
   try {
     perfil.value = await usuarioController.consultarPerfil()
@@ -152,7 +160,8 @@ function iniciarEdicionPerfil(): void {
   formPerfil.passwordActual = ''
   formPerfil.passwordNueva = ''
   erroresPerfil.value = {}
-  verClavePerfil.value = false
+  verClavePerfilActual.value = false
+  verClavePerfilNueva.value = false
   editandoPerfil.value = true
 }
 
@@ -581,18 +590,25 @@ const claseCampo = (error?: string) => ['campo', error ? 'campo-error' : '']
             <div class="mt-3 grid gap-3 sm:grid-cols-2">
               <div>
                 <label class="etiqueta" for="p-pass-act">Contraseña actual</label>
-                <input id="p-pass-act" v-model="formPerfil.passwordActual" :type="verClavePerfil ? 'text' : 'password'" autocomplete="current-password" :class="claseCampo(erroresPerfil.passwordActual)" />
+                <div class="relative">
+                  <input id="p-pass-act" v-model="formPerfil.passwordActual" :type="verClavePerfilActual ? 'text' : 'password'" autocomplete="current-password" :class="[...claseCampo(erroresPerfil.passwordActual), '!pr-11']" />
+                  <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClavePerfilActual ? 'Ocultar contraseña actual' : 'Mostrar contraseña actual'" @click="verClavePerfilActual = !verClavePerfilActual">
+                    <Icono :nombre="verClavePerfilActual ? 'ojoNo' : 'ojo'" :tamano="18" />
+                  </button>
+                </div>
                 <p v-if="erroresPerfil.passwordActual" class="error-texto">{{ erroresPerfil.passwordActual }}</p>
               </div>
               <div>
                 <label class="etiqueta" for="p-pass-nva">Nueva contraseña</label>
-                <input id="p-pass-nva" v-model="formPerfil.passwordNueva" :type="verClavePerfil ? 'text' : 'password'" autocomplete="new-password" placeholder="Mínimo 8 caracteres" :class="claseCampo(erroresPerfil.passwordNueva)" />
+                <div class="relative">
+                  <input id="p-pass-nva" v-model="formPerfil.passwordNueva" :type="verClavePerfilNueva ? 'text' : 'password'" autocomplete="new-password" placeholder="Mínimo 8 caracteres" :class="[...claseCampo(erroresPerfil.passwordNueva), '!pr-11']" />
+                  <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClavePerfilNueva ? 'Ocultar contraseña nueva' : 'Mostrar contraseña nueva'" @click="verClavePerfilNueva = !verClavePerfilNueva">
+                    <Icono :nombre="verClavePerfilNueva ? 'ojoNo' : 'ojo'" :tamano="18" />
+                  </button>
+                </div>
                 <p v-if="erroresPerfil.passwordNueva" class="error-texto">{{ erroresPerfil.passwordNueva }}</p>
               </div>
             </div>
-            <label class="mt-3 flex items-center gap-2 text-xs text-slate-600">
-              <input v-model="verClavePerfil" type="checkbox" class="h-4 w-4 accent-marca-700" /> Mostrar contraseñas
-            </label>
           </div>
 
           <div class="flex flex-col-reverse gap-2 pt-2 sm:flex-row sm:justify-end">
@@ -617,11 +633,16 @@ const claseCampo = (error?: string) => ['campo', error ? 'campo-error' : '']
         <form v-if="mostrarZonaPeligro" class="mt-4 space-y-3 border-t border-red-100 pt-4" @submit.prevent="solicitarEliminarCuenta">
           <div>
             <label class="etiqueta" for="del-pass">Confirma tu contraseña actual *</label>
-            <input id="del-pass" v-model="passwordEliminar" type="password" autocomplete="current-password" placeholder="Ingresa tu contraseña" :class="claseCampo(errorEliminar)" />
+            <div class="relative">
+              <input id="del-pass" v-model="passwordEliminar" :type="verClaveEliminar ? 'text' : 'password'" autocomplete="current-password" placeholder="Ingresa tu contraseña" :class="[...claseCampo(errorEliminar), '!pr-11']" />
+              <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClaveEliminar ? 'Ocultar contraseña' : 'Mostrar contraseña'" @click="verClaveEliminar = !verClaveEliminar">
+                <Icono :nombre="verClaveEliminar ? 'ojoNo' : 'ojo'" :tamano="18" />
+              </button>
+            </div>
             <p v-if="errorEliminar" class="error-texto">{{ errorEliminar }}</p>
           </div>
           <div class="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-            <button type="button" class="btn-secundario" @click="mostrarZonaPeligro = false; passwordEliminar = ''; errorEliminar = ''">Cancelar</button>
+            <button type="button" class="btn-secundario" @click="mostrarZonaPeligro = false; passwordEliminar = ''; verClaveEliminar = false; errorEliminar = ''">Cancelar</button>
             <button type="submit" :disabled="procesando" class="btn-peligro"><Icono nombre="basura" :tamano="16" /> Confirmar eliminación</button>
           </div>
         </form>
@@ -676,9 +697,9 @@ const claseCampo = (error?: string) => ['campo', error ? 'campo-error' : '']
         <div>
           <label class="etiqueta" for="l-pass">Contraseña</label>
           <div class="relative">
-            <input id="l-pass" v-model="login.password" :type="verClave ? 'text' : 'password'" autocomplete="current-password" required :class="[...claseCampo(), '!pr-11']" />
-            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClave ? 'Ocultar contraseña' : 'Mostrar contraseña'" @click="verClave = !verClave">
-              <Icono :nombre="verClave ? 'ojoNo' : 'ojo'" :tamano="18" />
+            <input id="l-pass" v-model="login.password" :type="verClaveLogin ? 'text' : 'password'" autocomplete="current-password" required :class="[...claseCampo(), '!pr-11']" />
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClaveLogin ? 'Ocultar contraseña' : 'Mostrar contraseña'" @click="verClaveLogin = !verClaveLogin">
+              <Icono :nombre="verClaveLogin ? 'ojoNo' : 'ojo'" :tamano="18" />
             </button>
           </div>
         </div>
@@ -708,17 +729,26 @@ const claseCampo = (error?: string) => ['campo', error ? 'campo-error' : '']
         <div class="grid gap-4 sm:grid-cols-2">
           <div>
             <label class="etiqueta" for="r-pass">Contraseña *</label>
-            <input id="r-pass" v-model="registro.password" :type="verClave ? 'text' : 'password'" autocomplete="new-password" :class="claseCampo(erroresRegistro.password)" />
+            <div class="relative">
+              <input id="r-pass" v-model="registro.password" :type="verClaveRegistro ? 'text' : 'password'" autocomplete="new-password" :class="[...claseCampo(erroresRegistro.password), '!pr-11']" />
+              <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClaveRegistro ? 'Ocultar contraseña' : 'Mostrar contraseña'" @click="verClaveRegistro = !verClaveRegistro">
+                <Icono :nombre="verClaveRegistro ? 'ojoNo' : 'ojo'" :tamano="18" />
+              </button>
+            </div>
             <p v-if="erroresRegistro.password" class="error-texto">{{ erroresRegistro.password }}</p>
             <p v-else class="ayuda">Mínimo 8 caracteres.</p>
           </div>
           <div>
             <label class="etiqueta" for="r-pass2">Confirmar contraseña *</label>
-            <input id="r-pass2" v-model="registro.confirmarPassword" :type="verClave ? 'text' : 'password'" autocomplete="new-password" :class="claseCampo(erroresRegistro.confirmarPassword)" />
+            <div class="relative">
+              <input id="r-pass2" v-model="registro.confirmarPassword" :type="verClaveRegistroConfirmar ? 'text' : 'password'" autocomplete="new-password" :class="[...claseCampo(erroresRegistro.confirmarPassword), '!pr-11']" />
+              <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:text-tinta" :aria-label="verClaveRegistroConfirmar ? 'Ocultar confirmación' : 'Mostrar confirmación'" @click="verClaveRegistroConfirmar = !verClaveRegistroConfirmar">
+                <Icono :nombre="verClaveRegistroConfirmar ? 'ojoNo' : 'ojo'" :tamano="18" />
+              </button>
+            </div>
             <p v-if="erroresRegistro.confirmarPassword" class="error-texto">{{ erroresRegistro.confirmarPassword }}</p>
           </div>
         </div>
-        <label class="flex items-center gap-2 text-sm text-slate-600"><input v-model="verClave" type="checkbox" class="h-4 w-4 accent-marca-700" /> Mostrar contraseñas</label>
         <button type="submit" :disabled="procesando" class="btn-primario w-full !py-3"><Icono nombre="usuarioMas" :tamano="18" /> {{ procesando ? 'Creando cuenta…' : 'Crear cuenta' }}</button>
       </form>
     </div>

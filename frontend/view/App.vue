@@ -51,6 +51,13 @@ const prohibidasAdmin: Destino[] = ['carrito', 'compra', 'biblioteca']
  *  • 'compra', 'compras', 'biblioteca', 'perfil' sin sesión → guarda destinoPendiente y va a 'cuenta'.
  */
 function navegar(destino: Destino): void {
+  // Navegación estándar: limpia cualquier búsqueda puntual previa para que el catálogo arranque limpio.
+  filtroCatalogo.value = { texto: '', categoria: '' }
+  busquedaInicio.value = ''
+  aplicarDestino(destino, vista.value === 'productos' && destino === 'productos')
+}
+
+function aplicarDestino(destino: Destino, forzarRecargaCatalogo = false): void {
   let final = destino
   if (destino === 'usuarios') {
     if (!esAdmin.value) final = 'inicio'
@@ -59,6 +66,9 @@ function navegar(destino: Destino): void {
     final = 'cuenta'
   } else if (esAdmin.value && prohibidasAdmin.includes(destino)) {
     final = 'inicio'
+  }
+  if (forzarRecargaCatalogo && final === 'productos') {
+    claveCatalogo.value++
   }
   vista.value = final
   menuAbierto.value = false
@@ -124,9 +134,14 @@ const filtroCatalogo = ref({ texto: '', categoria: '' })
 const claveCatalogo = ref(0)
 
 function abrirCatalogo(texto = '', categoria = ''): void {
-  filtroCatalogo.value = { texto, categoria }
+  filtroCatalogo.value = { texto: texto.trim(), categoria }
+  busquedaInicio.value = ''
   claveCatalogo.value++
-  navegar('productos')
+  aplicarDestino('productos')
+}
+
+function limpiarFiltroInicialCatalogo(): void {
+  filtroCatalogo.value = { texto: '', categoria: '' }
 }
 
 async function cargarDestacados(): Promise<void> {
@@ -304,8 +319,13 @@ const primerNombre = computed(() => sesion.usuario?.nombre.trim().split(/\s+/)[0
               <label class="sr-only" for="buscar-inicio">Buscar productos</label>
               <div class="relative flex-1">
                 <span class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"><Icono nombre="buscar" /></span>
-                <input id="buscar-inicio" v-model="busquedaInicio" type="search" placeholder="¿Qué buscas? Ej. calculadora"
-                       class="w-full rounded-xl border-0 bg-white py-3.5 pl-11 pr-4 text-tinta shadow-suave outline-none placeholder:text-slate-400 focus:ring-4 focus:ring-acento-300" />
+                <input id="buscar-inicio" v-model="busquedaInicio" type="text" role="searchbox" autocomplete="off" placeholder="¿Qué buscas? Ej. calculadora"
+                       class="w-full rounded-xl border-0 bg-white py-3.5 pl-11 pr-10 text-tinta shadow-suave outline-none placeholder:text-slate-400 focus:ring-4 focus:ring-acento-300" />
+                <button v-if="busquedaInicio.length > 0" type="button" aria-label="Limpiar búsqueda"
+                        class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-tinta"
+                        @click="busquedaInicio = ''">
+                  <Icono nombre="cerrar" :tamano="16" />
+                </button>
               </div>
               <button type="submit" class="btn-acento !py-3.5 !text-base">Buscar</button>
             </form>
@@ -353,7 +373,7 @@ const primerNombre = computed(() => sesion.usuario?.nombre.trim().split(/\s+/)[0
         </div>
       </section>
 
-      <ProductoView v-else-if="vista === 'productos'" :key="claveCatalogo" :texto-inicial="filtroCatalogo.texto" :categoria-inicial="filtroCatalogo.categoria" @navegar="navegar" />
+      <ProductoView v-else-if="vista === 'productos'" :key="claveCatalogo" :texto-inicial="filtroCatalogo.texto" :categoria-inicial="filtroCatalogo.categoria" @navegar="navegar" @filtro-consumido="limpiarFiltroInicialCatalogo" />
       <CarritoView v-else-if="vista === 'carrito'" @navegar="navegar" />
       <CompraView v-else-if="vista === 'compra'" modo="generar" @navegar="navegar" />
       <CompraView v-else-if="vista === 'compras'" modo="historial" @navegar="navegar" />

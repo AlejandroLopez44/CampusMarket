@@ -56,6 +56,17 @@
   h1, h2, h3 { @apply font-titulo tracking-tight; text-wrap: balance; }
   /* Foco visible y consistente para teclado (accesibilidad) */
   :focus-visible { @apply outline-2 outline-offset-2 outline-marca-500; }
+  /* Oculta el botón nativo de mostrar/limpiar contraseña de Edge y Windows (evita doble "ojito") */
+  input[type="password"]::-ms-reveal,
+  input[type="password"]::-ms-clear {
+    display: none;
+  }
+  /* Oculta la "X" nativa de inputs search para usar un único botón de limpiar propio */
+  input[type="search"]::-webkit-search-cancel-button,
+  input[type="search"]::-webkit-search-decoration {
+    -webkit-appearance: none;
+    appearance: none;
+  }
   /* Respeta a quien prefiere menos movimiento */
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }

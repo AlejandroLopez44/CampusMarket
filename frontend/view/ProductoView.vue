@@ -14,7 +14,7 @@
   =====================================================================
 -->
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import DialogoView from './DialogoView.vue'
 import ResenaView from './ResenaView.vue'
 import Icono from './Icono.vue'
@@ -29,15 +29,16 @@ import type { BotonDialogo, Destino } from '../control/NavegacionController'
  * @prop categoriaInicial categoría elegida en el inicio (opcional)
  */
 const props = defineProps<{ textoInicial?: string; categoriaInicial?: string }>()
-defineEmits<{ navegar: [destino: Destino] }>()
+const emit = defineEmits<{ navegar: [destino: Destino]; 'filtro-consumido': [] }>()
 
 // ------------------------------------------------------------------
-// Estado de la vista
+// Estado de la vista (fuente única de verdad para el buscador)
 // ------------------------------------------------------------------
 const productos = ref<Producto[]>([])
 const cargando = ref(false)
 const errorCarga = ref('')
-const filtro = reactive({ texto: props.textoInicial ?? '', categoria: props.categoriaInicial ?? '' })
+const textoBusqueda = ref((props.textoInicial ?? '').trim())
+const categoriaActiva = ref(props.categoriaInicial ?? '')
 
 /** Umbral para mostrar la insignia "Últimas unidades" en las tarjetas. */
 const POCAS_UNIDADES = 5
@@ -98,25 +99,58 @@ function mostrarToast(texto: string): void {
 // HU-06 Consultar Producto
 // ------------------------------------------------------------------
 
-/** Carga el catálogo con los filtros actuales. */
+let temporizadorBusqueda: ReturnType<typeof setTimeout> | undefined
+/** Secuencia monotónica para descartar respuestas lentas de búsquedas anteriores. */
+let secuenciaBusqueda = 0
+
+/** Carga el catálogo con los filtros actuales sin sobrescribir jamás el input del usuario. */
 async function cargarCatalogo(): Promise<void> {
+  const turno = ++secuenciaBusqueda
   cargando.value = true
   errorCarga.value = ''
   try {
-    productos.value = await productoController.listar(filtro.texto, filtro.categoria)
+    const lista = await productoController.listar(textoBusqueda.value, categoriaActiva.value)
+    if (turno !== secuenciaBusqueda) return
+    productos.value = lista
   } catch (e) {
+    if (turno !== secuenciaBusqueda) return
     errorCarga.value = e instanceof ApiError ? e.message : 'No se pudo cargar el catálogo.'
   } finally {
-    cargando.value = false
+    if (turno === secuenciaBusqueda) cargando.value = false
   }
 }
 
-/** Búsqueda con "debounce" de 300 ms al escribir o cambiar categoría. */
-let temporizadorBusqueda: ReturnType<typeof setTimeout> | undefined
-watch(filtro, () => {
+/** Al escribir o borrar en el input: si queda vacío recarga al instante; si no, aplica debounce. */
+function alEscribirBusqueda(): void {
   clearTimeout(temporizadorBusqueda)
-  temporizadorBusqueda = setTimeout(cargarCatalogo, 300)
-})
+  if (textoBusqueda.value.trim() === '') {
+    cargarCatalogo()
+  } else {
+    temporizadorBusqueda = setTimeout(cargarCatalogo, 280)
+  }
+}
+
+/** Limpia inmediatamente el término de búsqueda y recarga el catálogo completo. */
+function limpiarBusqueda(): void {
+  clearTimeout(temporizadorBusqueda)
+  textoBusqueda.value = ''
+  cargarCatalogo()
+}
+
+/** Cambia la categoría activa y recarga sin retraso. */
+function seleccionarCategoria(categoria: string): void {
+  clearTimeout(temporizadorBusqueda)
+  categoriaActiva.value = categoria
+  cargarCatalogo()
+}
+
+/** Limpia tanto el texto como la categoría. */
+function limpiarFiltros(): void {
+  clearTimeout(temporizadorBusqueda)
+  textoBusqueda.value = ''
+  categoriaActiva.value = ''
+  cargarCatalogo()
+}
 
 /** Abre el detalle pidiendo el producto al servidor (stock y precio actualizados). */
 async function verDetalle(p: Producto): Promise<void> {
@@ -356,7 +390,15 @@ function manejarErrorProducto(e: unknown): void {
   })
 }
 
-onMounted(cargarCatalogo)
+onMounted(() => {
+  // Consume el filtro inicial una única vez para que al salir y volver el buscador arranque limpio.
+  emit('filtro-consumido')
+  cargarCatalogo()
+})
+
+onUnmounted(() => {
+  clearTimeout(temporizadorBusqueda)
+})
 
 /** Clases comunes de los campos del formulario (marcan en rojo si hay error). */
 const claseCampo = (campo: string) => ['campo', erroresForm.value[campo] ? 'campo-error' : '']
@@ -380,13 +422,21 @@ const claseCampo = (campo: string) => ['campo', erroresForm.value[campo] ? 'camp
     <div class="tarjeta mb-6 space-y-3 p-3 sm:p-4">
       <div class="relative">
         <span class="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"><Icono nombre="buscar" /></span>
-        <input v-model="filtro.texto" type="search" placeholder="Buscar por nombre…" aria-label="Buscar producto" class="campo !py-3 !pl-11" />
+        <input v-model="textoBusqueda" type="text" role="searchbox" autocomplete="off"
+               placeholder="Buscar por nombre…" aria-label="Buscar producto"
+               class="campo !py-3 !pl-11 !pr-10"
+               @input="alEscribirBusqueda" />
+        <button v-if="textoBusqueda.length > 0" type="button" aria-label="Limpiar búsqueda"
+                class="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-tinta"
+                @click="limpiarBusqueda">
+          <Icono nombre="cerrar" :tamano="16" />
+        </button>
       </div>
       <div class="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1" role="radiogroup" aria-label="Filtrar por categoría">
-        <button v-for="c in ['', ...productoController.categorias]" :key="c || 'todas'" role="radio" :aria-checked="filtro.categoria === c"
+        <button v-for="c in ['', ...productoController.categorias]" :key="c || 'todas'" type="button" role="radio" :aria-checked="categoriaActiva === c"
                 :class="['shrink-0 rounded-full px-4 py-1.5 text-sm font-semibold transition',
-                         filtro.categoria === c ? 'bg-marca-800 text-white shadow-suave' : 'bg-slate-100 text-slate-600 hover:bg-slate-200']"
-                @click="filtro.categoria = c">{{ c || 'Todas' }}</button>
+                         categoriaActiva === c ? 'bg-marca-800 text-white shadow-suave' : 'bg-slate-100 text-slate-600 hover:bg-slate-200']"
+                @click="seleccionarCategoria(c)">{{ c || 'Todas' }}</button>
       </div>
     </div>
 
@@ -406,11 +456,11 @@ const claseCampo = (campo: string) => ['campo', erroresForm.value[campo] ? 'camp
       <span class="flex h-14 w-14 items-center justify-center rounded-full bg-marca-50 text-marca-600"><Icono nombre="buscar" :tamano="26" /></span>
       <p class="text-lg font-bold">No encontramos productos</p>
       <p class="text-slate-500">Prueba con otra palabra o elige otra categoría.</p>
-      <button class="btn-secundario" @click="filtro.texto = ''; filtro.categoria = ''">Ver todo el catálogo</button>
+      <button class="btn-secundario" @click="limpiarFiltros">Ver todo el catálogo</button>
     </div>
 
     <template v-else>
-      <p class="mb-3 text-sm text-slate-500">{{ productos.length }} producto(s){{ filtro.categoria ? ` en ${filtro.categoria}` : '' }}</p>
+      <p class="mb-3 text-sm text-slate-500">{{ productos.length }} producto(s){{ categoriaActiva ? ` en ${categoriaActiva}` : '' }}</p>
       <div class="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
         <article v-for="p in productos" :key="p.id" class="tarjeta group flex flex-col overflow-hidden transition hover:-translate-y-1 hover:shadow-elevada">
           <button class="relative block aspect-[4/3] overflow-hidden bg-slate-100" :aria-label="`Ver detalle de ${p.nombre}`" @click="verDetalle(p)">

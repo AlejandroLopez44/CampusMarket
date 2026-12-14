@@ -343,10 +343,10 @@ watch(() => props.modo, inicializarVista)
         </header>
 
         <div class="p-6 sm:p-8">
-          <!-- Datos del cliente -->
+          <!-- Datos del cliente (soporta cuentas eliminadas con snapshot histórico) -->
           <div class="grid gap-3 rounded-2xl bg-slate-50 p-4 text-sm sm:grid-cols-3">
-            <p><span class="block text-xs font-bold uppercase tracking-wider text-slate-500">Cliente</span><span class="font-semibold">{{ factura.cliente }}</span></p>
-            <p class="break-all"><span class="block text-xs font-bold uppercase tracking-wider text-slate-500">Correo</span>{{ factura.correo }}</p>
+            <p><span class="block text-xs font-bold uppercase tracking-wider text-slate-500">Cliente</span><span class="font-semibold">{{ factura.cliente || 'Usuario eliminado' }}</span></p>
+            <p class="break-all"><span class="block text-xs font-bold uppercase tracking-wider text-slate-500">Correo</span>{{ factura.correo || 'Cuenta eliminada' }}</p>
             <p><span class="block text-xs font-bold uppercase tracking-wider text-slate-500">Teléfono</span>{{ factura.telefono || 'No registrado' }}</p>
           </div>
 
@@ -647,7 +647,7 @@ watch(() => props.modo, inicializarVista)
               <span class="hidden h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-marca-50 text-marca-700 sm:flex"><Icono nombre="factura" :tamano="22" /></span>
               <div class="min-w-0 flex-1">
                 <p class="font-bold">Orden {{ c.numeroOrden }}</p>
-                <p v-if="esAdmin" class="truncate text-xs font-semibold text-marca-700">{{ c.cliente }} · <span class="font-normal text-slate-500">{{ c.correoCliente }}</span></p>
+                <p v-if="esAdmin" class="truncate text-xs font-semibold text-marca-700">{{ c.cliente || 'Usuario eliminado' }} · <span class="font-normal text-slate-500">{{ c.correoCliente || 'Cuenta eliminada' }}</span></p>
                 <p class="text-sm text-slate-500">
                   {{ formatearFecha(c.fecha) }} · {{ c.detalles.length }} producto(s)
                   <template v-if="c.metodoPagoEtiqueta"> · {{ c.metodoPagoEtiqueta }} (Ref. #{{ c.referenciaPago }})</template>

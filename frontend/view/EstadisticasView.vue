@@ -227,7 +227,7 @@ onMounted(cargar)
               <tbody class="divide-y divide-slate-100">
                 <tr v-for="o in datos.ordenesRecientes" :key="o.id">
                   <td class="py-2 font-medium">{{ o.numeroOrden }}</td>
-                  <td class="py-2">{{ o.cliente }}</td>
+                  <td class="py-2">{{ o.cliente || 'Usuario eliminado' }}</td>
                   <td class="py-2 text-slate-500">{{ formatearFecha(o.fecha) }}</td>
                   <td class="py-2"><span :class="['rounded-full px-2 py-0.5 text-xs font-bold', claseEstado(o.estado)]">{{ o.estadoEtiqueta }}</span></td>
                   <td class="py-2 text-right font-semibold tabular-nums">{{ formatearBs(o.total) }}</td>
